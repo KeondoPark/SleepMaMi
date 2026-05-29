@@ -1,0 +1,36 @@
+project_name: ConvMAE1d_PTseq
+experiment_name: PTseq_p50_6mod_9ds_CL_w_1_improve_shhs_bmi2
+data_root: datasets
+datasets: ['shhs1']
+config_save_path: experiments
+results_save_path: experiments
+ckpt_save_path: experiments
+model_name: classification_multi_full_night
+patch_size: 50
+num_classes: 5
+num_workers: 8
+lr: 0.0001
+layer_decay: 1.0
+weight_decay: 0.05
+num_epochs: 4
+batch_size_t: 40
+proportion_t: 1.0
+optimizer_name: AdamW
+gpus: [0,1]
+accumulate_grad_batches: 1
+num_experts: 4
+num_experts_per: 2
+pretrain_checkpoint: p50_6mod_9ds_CL_w_1-final.ckpt #p50_6mod_6ds_CL_w_1-final.ckpt
+previous_run_id: null
+previous_checkpoint: null
+scheduler_name: WarmupCosineAnnealingLR
+modalities: [
+  "EEG","EOG","ECG","RESP", "EMG" ,"SaO2"
+]
+sig_len_target: 30
+full_finetune: False
+use_revin: True
+full_night: True
+seq_truncate: True
+demo_keys: ['age','sex','bmi']
+cycle_len: 180
