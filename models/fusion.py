@@ -87,8 +87,7 @@ class FusionUpsampleBlock(nn.Module):
         latents_fused = []
         upsampled = []
         for i, m in enumerate(self.modalities):             
-            if self.use_shared:                                                    
-                # x_fused = self.fusion[m](x_shared[-1][i], x_specific[-1][i])                
+            if self.use_shared:                
                 x_fused = self.fusion[m](x_specific[-1][i], x_shared[-1][i])
             else:
                 x_fused = x_specific[-1][i]            
@@ -96,8 +95,7 @@ class FusionUpsampleBlock(nn.Module):
             
             if self.use_upsample:
                 for j in range(len(self.dim_list)-2, -1, -1):                                                        
-                    x_fused = self.upsampler[m][j](x_fused, x_specific[j][i])
-                    # x_fused = self.upsampler[m][j](x_fused)
+                    x_fused = self.upsampler[m][j](x_fused, x_specific[j][i])                    
                 upsampled.append(x_fused)
             
         return latents_fused, upsampled

@@ -5,21 +5,21 @@ import torch.nn.functional as F
 import numpy as np
 import random
 
-from models.encoders import Encoder, MultiEncoder, MultiEncoderClassification
+from models.encoders import MultiEncoder
 from models.decoders import Decoder
-from models.fusion import FusionModule, FusionUpsampleBlock
-from models.transformer_modules import RevIN, AttentionPooling
+from models.fusion import FusionUpsampleBlock
+from models.transformer_modules import RevIN
 from configs.global_cfg import TARGET_RESAMPLE
-from einops import rearrange, repeat
+
 
 
 class MultiMaskedAutoencoderConv1d(nn.Module):
     """ Masked Autoencoder with VisionTransformer backbone
     """
-    def __init__(self, sig_len=6000, patch_size=10, in_chans=1,
+    def __init__(self, sig_len=6000, patch_size=10,
                  embed_dim=[32,64,128,256], depth=[2,2,4], specific_depth=[2,2,2], num_heads=8,
                  decoder_embed_dim=256, decoder_depth=6, decoder_num_heads=8,
-                 mlp_ratio=[4,4,4], norm_layer=nn.LayerNorm,
+                 mlp_ratio=4, norm_layer=nn.LayerNorm,
                  modalities=["EEG","EOG"], num_experts=2, num_experts_per=1,
                  use_shared=True, use_moe=True, 
                  fusion_method='concat', fusion_depth=2, fusion_heads=8, 
@@ -36,7 +36,7 @@ class MultiMaskedAutoencoderConv1d(nn.Module):
         self.depth = depth
         self.specific_depth = specific_depth
         self.mask_ratio = mask_ratio
-        self.encoder = MultiEncoder(sig_len=sig_len, patch_size=patch_size, in_chans=in_chans,
+        self.encoder = MultiEncoder(sig_len=sig_len, patch_size=patch_size,
                  embed_dim=embed_dim, depth=depth, num_heads=num_heads, specific_depth=specific_depth,
                  mlp_ratio=mlp_ratio, norm_layer=norm_layer,
                  modalities=self.modalities, num_experts=num_experts, num_experts_per=num_experts_per,
@@ -63,14 +63,13 @@ class MultiMaskedAutoencoderConv1d(nn.Module):
         self.fusion = nn.ModuleDict()                
         self.decoders = nn.ModuleDict()
         self.upsampler = nn.ModuleDict()
-        # self.pooler1 = nn.ModuleDict()
-        # self.pooler2 = nn.ModuleDict()
+        
 
         self.fuser = FusionUpsampleBlock(dim_list=embed_dim[2:], 
                                          fusion_method=fusion_method, 
                                          fusion_depth=fusion_depth, 
                                          fusion_heads=fusion_heads,
-                                         mlp_ratio=mlp_ratio[0], 
+                                         mlp_ratio=mlp_ratio, 
                                          norm_layer=norm_layer, 
                                          pos_enc=pos_enc, 
                                          use_shared=use_shared, 
@@ -81,9 +80,7 @@ class MultiMaskedAutoencoderConv1d(nn.Module):
             decoder_pred_dim = self.patch_size if m != 'SaO2' else 1
             self.decoders[m] = Decoder(num_patches=self.num_patches, encoder_embed_dim=embed_dim[2], decoder_embed_dim=decoder_embed_dim, 
                     decoder_depth=decoder_depth, decoder_num_heads=decoder_num_heads,
-                    mlp_ratio=mlp_ratio[0], norm_layer=norm_layer, decoder_pred_dim=decoder_pred_dim, pos_enc=pos_enc)            
-            # self.pooler1[m] = AttentionPooling(embed_dim[2], num_heads=num_heads, norm_layer=norm_layer)
-            # self.pooler2[m] = AttentionPooling(embed_dim[2], num_heads=num_heads, norm_layer=norm_layer)
+                    mlp_ratio=mlp_ratio, norm_layer=norm_layer, decoder_pred_dim=decoder_pred_dim, pos_enc=pos_enc)                        
         
         
         
@@ -440,107 +437,105 @@ class MultiMaskedAutoencoderConv1d(nn.Module):
         else:
             return 0.0
 
-
-    # def forward(self, inputs, mask_dict, ids_keep_dict, mask_ratio=0.5):
     
 
-class MaskedAutoencoderConv1d(nn.Module):
-    """ Masked Autoencoder with VisionTransformer backbone
-    """
-    def __init__(self, sig_len=[3000,600,150], patch_sizes=[5,4,2], in_chans=1,
-                 embed_dim=[32,64,128], depth=[2,2,11], num_heads=4,
-                 decoder_embed_dim=128, decoder_depth=8, decoder_num_heads=4,
-                 mlp_ratio=[4,4,4], norm_layer=nn.LayerNorm, norm_pix_loss=False):
+# class MaskedAutoencoderConv1d(nn.Module):
+#     """ Masked Autoencoder with VisionTransformer backbone
+#     """
+#     def __init__(self, sig_len=[3000,600,150], patch_sizes=[5,4,2], in_chans=1,
+#                  embed_dim=[32,64,128], depth=[2,2,11], num_heads=4,
+#                  decoder_embed_dim=128, decoder_depth=8, decoder_num_heads=4,
+#                  mlp_ratio=[4,4,4], norm_layer=nn.LayerNorm, norm_pix_loss=False):
 
-        super().__init__()         
-        self.patch_size = np.prod(patch_sizes)
-        self.encoder = Encoder(sig_len=sig_len, patch_sizes=patch_sizes, in_chans=in_chans,
-                 embed_dim=embed_dim, depth=depth, num_heads=num_heads,
-                 mlp_ratio=mlp_ratio, norm_layer=norm_layer)
+#         super().__init__()         
+#         self.patch_size = np.prod(patch_sizes)
+#         self.encoder = Encoder(sig_len=sig_len, patch_sizes=patch_sizes, in_chans=in_chans,
+#                  embed_dim=embed_dim, depth=depth, num_heads=num_heads,
+#                  mlp_ratio=mlp_ratio, norm_layer=norm_layer)
 
-        num_patches = self.encoder.conv_encoder.patch_embed3.num_patches
-        self.decoder = Decoder(num_patches=num_patches, encoder_embed_dim=embed_dim[-1], decoder_embed_dim=decoder_embed_dim, 
-                decoder_depth=decoder_depth, decoder_num_heads=decoder_num_heads,
-                mlp_ratio=mlp_ratio[0], norm_layer=nn.LayerNorm, decoder_pred_dim=self.patch_size)
+#         num_patches = self.encoder.conv_encoder.patch_embed3.num_patches
+#         self.decoder = Decoder(num_patches=num_patches, encoder_embed_dim=embed_dim[-1], decoder_embed_dim=decoder_embed_dim, 
+#                 decoder_depth=decoder_depth, decoder_num_heads=decoder_num_heads,
+#                 mlp_ratio=mlp_ratio[0], norm_layer=nn.LayerNorm, decoder_pred_dim=self.patch_size)
 
-        self.norm_pix_loss = norm_pix_loss
+#         self.norm_pix_loss = norm_pix_loss
 
-        self.apply(self._init_weights)
+#         self.apply(self._init_weights)
 
-    def _init_weights(self, m):
-        if isinstance(m, nn.Linear):
-            # we use xavier_uniform following official JAX ViT:
-            torch.nn.init.xavier_uniform_(m.weight)
-            if isinstance(m, nn.Linear) and m.bias is not None:
-                nn.init.constant_(m.bias, 0)
+#     def _init_weights(self, m):
+#         if isinstance(m, nn.Linear):
+#             # we use xavier_uniform following official JAX ViT:
+#             torch.nn.init.xavier_uniform_(m.weight)
+#             if isinstance(m, nn.Linear) and m.bias is not None:
+#                 nn.init.constant_(m.bias, 0)
 
-        elif isinstance(m, nn.LayerNorm):
-            nn.init.constant_(m.bias, 0)
-            nn.init.constant_(m.weight, 1.0) 
+#         elif isinstance(m, nn.LayerNorm):
+#             nn.init.constant_(m.bias, 0)
+#             nn.init.constant_(m.weight, 1.0) 
 
-    def patchify(self, sig):
-        """
-        imgs: (N, L, 1)
-        x: (N, L / 40, 40)  (p1*p2*p3)
-        """
-        p = self.patch_size
-        B, L, _ = sig.shape
+#     def patchify(self, sig):
+#         """
+#         imgs: (N, L, 1)
+#         x: (N, L / 40, 40)  (p1*p2*p3)
+#         """
+#         p = self.patch_size
+#         B, L, _ = sig.shape
 
-        x = sig.reshape(shape=(B, L // p, p))
+#         x = sig.reshape(shape=(B, L // p, p))
 
-        return x
+#         return x
 
-    def random_masking(self, x, mask_ratio):
-        """
-        Perform per-sample random masking by per-sample shuffling.
-        Per-sample shuffling is done by argsort random noise.
-        x: [N, L, D], sequence
-        """
-        N = x.shape[0]
-        L = self.num_patches
-#        N, L, D = x.shape  # batch, length, dim
-        len_keep = int(L * (1 - mask_ratio))
+#     def random_masking(self, x, mask_ratio):
+#         """
+#         Perform per-sample random masking by per-sample shuffling.
+#         Per-sample shuffling is done by argsort random noise.
+#         x: [N, L, D], sequence
+#         """
+#         N = x.shape[0]
+#         L = self.num_patches
+# #        N, L, D = x.shape  # batch, length, dim
+#         len_keep = int(L * (1 - mask_ratio))
         
-        noise = torch.rand(N, L, device=x.device)  # noise in [0, 1]
+#         noise = torch.rand(N, L, device=x.device)  # noise in [0, 1]
         
-        # sort noise for each sample
-        ids_shuffle = torch.argsort(noise, dim=1)  # ascend: small is keep, large is remove
-        ids_restore = torch.argsort(ids_shuffle, dim=1)
+#         # sort noise for each sample
+#         ids_shuffle = torch.argsort(noise, dim=1)  # ascend: small is keep, large is remove
+#         ids_restore = torch.argsort(ids_shuffle, dim=1)
 
-        # keep the first subset
-        ids_keep = ids_shuffle[:, :len_keep]
-#        x_masked = torch.gather(x, dim=1, index=ids_keep.unsqueeze(-1).repeat(1, 1, D))
+#         # keep the first subset
+#         ids_keep = ids_shuffle[:, :len_keep]
+# #        x_masked = torch.gather(x, dim=1, index=ids_keep.unsqueeze(-1).repeat(1, 1, D))
 
-        # generate the binary mask: 0 is keep, 1 is remove
-        mask = torch.ones([N, L], device=x.device)
-        mask[:, :len_keep] = 0
-        # unshuffle to get the binary mask
-        mask = torch.gather(mask, dim=1, index=ids_restore)
+#         # generate the binary mask: 0 is keep, 1 is remove
+#         mask = torch.ones([N, L], device=x.device)
+#         mask[:, :len_keep] = 0
+#         # unshuffle to get the binary mask
+#         mask = torch.gather(mask, dim=1, index=ids_restore)
 
-        return ids_keep, mask, ids_restore
+#         return ids_keep, mask, ids_restore
 
-    def forward_loss(self, sig, pred, mask):
-        """
-        imgs: [N, L, C]
-        pred: [N, L, p*p*3]
-        mask: [N, L], 0 is keep, 1 is remove, 
-        """
-        target = self.patchify(sig)
-        if self.norm_pix_loss:
-            mean = target.mean(dim=-1, keepdim=True)
-            var = target.var(dim=-1, keepdim=True)
-            target = (target - mean) / (var + 1.e-6)**.5
+#     def forward_loss(self, sig, pred, mask):
+#         """
+#         imgs: [N, L, C]
+#         pred: [N, L, p*p*3]
+#         mask: [N, L], 0 is keep, 1 is remove, 
+#         """
+#         target = self.patchify(sig)
+#         if self.norm_pix_loss:
+#             mean = target.mean(dim=-1, keepdim=True)
+#             var = target.var(dim=-1, keepdim=True)
+#             target = (target - mean) / (var + 1.e-6)**.5
 
-        loss = (pred - target) ** 2
-        loss = loss.mean(dim=-1)  # [N, L], mean loss per patch
+#         loss = (pred - target) ** 2
+#         loss = loss.mean(dim=-1)  # [N, L], mean loss per patch
 
-        loss = (loss * mask).sum() / mask.sum()  # mean loss on removed patches
-        return loss
+#         loss = (loss * mask).sum() / mask.sum()  # mean loss on removed patches
+#         return loss
 
-    def forward(self, sig, mask_ratio=0.5):
-        # embed patches
-        ids_keep, mask, ids_restore = self.random_masking(sig, mask_ratio)
-        latent = self.encoder(sig, mask, ids_keep)
-        pred = self.decoder(latent, ids_restore)  # [N, L, p*p*3]
-        loss = self.forward_loss(sig, pred, mask)
-        return loss, pred, mask
+#     def forward(self, sig, mask_ratio=0.5):
+#         # embed patches
+#         ids_keep, mask, ids_restore = self.random_masking(sig, mask_ratio)
+#         latent = self.encoder(sig, mask, ids_keep)
+#         pred = self.decoder(latent, ids_restore)  # [N, L, p*p*3]
+#         loss = self.forward_loss(sig, pred, mask)
+#         return loss, pred, mask

@@ -6,16 +6,15 @@
 # --------------------------------------------------------
 import torch
 import torch.nn as nn
-from functools import partial
+
 
 # from timm.data import IMAGENET_DEFAULT_MEAN, IMAGENET_DEFAULT_STD
 # from timm.models.helpers import load_pretrained
-from timm.models.layers import DropPath, to_2tuple, trunc_normal_
+from timm.models.layers import DropPath
 # from timm.models.resnet import resnet26d, resnet50d
 # from timm.models.registry import register_model
 
-import pdb
-from flash_attn import flash_attn_qkvpacked_func, flash_attn_func
+from flash_attn import flash_attn_func
 from einops import rearrange, repeat
 import math
 
@@ -334,78 +333,78 @@ class BlockFlashAttn(nn.Module):
         x = x + self.drop_path(self.mlp(self.norm2(x)))        
         return x, None  # For consistency
     
-class BlockFlashAttnPad(nn.Module):
+# class BlockFlashAttnPad(nn.Module):
 
-    def __init__(self, dim, num_heads, mlp_ratio=4., qkv_bias=False, qk_scale=None, drop=0.1, attn_drop=0.1,
-                 drop_path=0.1, act_layer=nn.GELU, norm_layer=nn.LayerNorm):
-        super().__init__()
-        self.norm1_q = norm_layer(dim)
-        self.norm1_kv = norm_layer(dim)
-        # self.attn = Attention(
-        #     dim, num_heads=num_heads, qkv_bias=qkv_bias, qk_scale=qk_scale, attn_drop=attn_drop, proj_drop=drop)
-        self.q_proj = nn.Linear(dim, dim, bias=qkv_bias)
-        self.k_proj = nn.Linear(dim, dim, bias=qkv_bias)
-        self.v_proj = nn.Linear(dim, dim, bias=qkv_bias)
-        self.attn_drop = attn_drop
-        self.num_heads = num_heads
+#     def __init__(self, dim, num_heads, mlp_ratio=4., qkv_bias=False, qk_scale=None, drop=0.1, attn_drop=0.1,
+#                  drop_path=0.1, act_layer=nn.GELU, norm_layer=nn.LayerNorm):
+#         super().__init__()
+#         self.norm1_q = norm_layer(dim)
+#         self.norm1_kv = norm_layer(dim)
+#         # self.attn = Attention(
+#         #     dim, num_heads=num_heads, qkv_bias=qkv_bias, qk_scale=qk_scale, attn_drop=attn_drop, proj_drop=drop)
+#         self.q_proj = nn.Linear(dim, dim, bias=qkv_bias)
+#         self.k_proj = nn.Linear(dim, dim, bias=qkv_bias)
+#         self.v_proj = nn.Linear(dim, dim, bias=qkv_bias)
+#         self.attn_drop = attn_drop
+#         self.num_heads = num_heads
 
-        # NOTE: drop path for stochastic depth, we shall see if this is better than dropout here
-        self.drop_path = DropPath(drop_path) if drop_path > 0. else nn.Identity()
-        self.norm2 = norm_layer(dim)
-        mlp_hidden_dim = int(dim * mlp_ratio)
-        self.mlp = GatedMLP(in_features=dim, hidden_features=mlp_hidden_dim, act_layer=act_layer, drop=drop)
+#         # NOTE: drop path for stochastic depth, we shall see if this is better than dropout here
+#         self.drop_path = DropPath(drop_path) if drop_path > 0. else nn.Identity()
+#         self.norm2 = norm_layer(dim)
+#         mlp_hidden_dim = int(dim * mlp_ratio)
+#         self.mlp = GatedMLP(in_features=dim, hidden_features=mlp_hidden_dim, act_layer=act_layer, drop=drop)
 
-    def forward(self, x, mask=None):
-        dropout_p = self.attn_drop if self.training else 0.0        
-        x_ = x
+#     def forward(self, x, mask=None):
+#         dropout_p = self.attn_drop if self.training else 0.0        
+#         x_ = x
         
-        seq_lengths = mask.sum(-1).long()  # (B,)
-        context = x
-        # Project queries, keys, values
-        q = self.q_proj(self.norm1_q(x))
-        k = self.k_proj(self.norm1_kv(context))
-        v = self.v_proj(self.norm1_kv(context))
-        # Reshape for flash attention: (batch, seqlen, nheads, headdim)
-        B, Lq, C = q.shape
-        B, Lkv, C = k.shape
-        q = q.reshape(B, Lq, self.num_heads, C // self.num_heads)
-        k = k.reshape(B, Lkv, self.num_heads, C // self.num_heads)
-        v = v.reshape(B, Lkv, self.num_heads, C // self.num_heads)
-        if rope is not None:
-            if len(rope.shape) == 3:
-                rope = rope.unsqueeze(1).to(dtype=q.dtype)  # (B, 1, seq_len, dim)
-            q = rearrange(q, 'b l h d -> b h l d')
-            q = rotate(q, rope)
-            q = rearrange(q, 'b h l d -> b l h d')    
+#         seq_lengths = mask.sum(-1).long()  # (B,)
+#         context = x
+#         # Project queries, keys, values
+#         q = self.q_proj(self.norm1_q(x))
+#         k = self.k_proj(self.norm1_kv(context))
+#         v = self.v_proj(self.norm1_kv(context))
+#         # Reshape for flash attention: (batch, seqlen, nheads, headdim)
+#         B, Lq, C = q.shape
+#         B, Lkv, C = k.shape
+#         q = q.reshape(B, Lq, self.num_heads, C // self.num_heads)
+#         k = k.reshape(B, Lkv, self.num_heads, C // self.num_heads)
+#         v = v.reshape(B, Lkv, self.num_heads, C // self.num_heads)
+#         if rope is not None:
+#             if len(rope.shape) == 3:
+#                 rope = rope.unsqueeze(1).to(dtype=q.dtype)  # (B, 1, seq_len, dim)
+#             q = rearrange(q, 'b l h d -> b h l d')
+#             q = rotate(q, rope)
+#             q = rearrange(q, 'b h l d -> b l h d')    
                 
-            k = rearrange(k, 'b l h d -> b h l d')
-            k = rotate(k, rope)
-            k = rearrange(k, 'b h l d -> b l h d')
+#             k = rearrange(k, 'b l h d -> b h l d')
+#             k = rotate(k, rope)
+#             k = rearrange(k, 'b h l d -> b l h d')
         
-        # Stack for flash_attn_func: (q, k, v)
-        # flash_attn_func expects (q, k, v) separately
-        # out = flash_attn_func(q, k, v, dropout_p=dropout_p, causal=False)
+#         # Stack for flash_attn_func: (q, k, v)
+#         # flash_attn_func expects (q, k, v) separately
+#         # out = flash_attn_func(q, k, v, dropout_p=dropout_p, causal=False)
         
-        q_flat = q.reshape(-1, q.shape[-2], q.shape[-1])  # (B*L1, Lq, headdim)
-        k_flat = k.reshape(-1, k.shape[-2], k.shape[-1])  # (B*L2, Lkv, headdim)
-        v_flat = v.reshape(-1, v.shape[-2], v.shape[-1])
-        cu_seqlens = torch.zeros(B + 1, dtype=torch.int32, device=x.device)
-        cu_seqlens[1:] = torch.cumsum(seq_lengths, dim=0).int()
-        # out: (batch_size, seqlen, nheads, headdim
+#         q_flat = q.reshape(-1, q.shape[-2], q.shape[-1])  # (B*L1, Lq, headdim)
+#         k_flat = k.reshape(-1, k.shape[-2], k.shape[-1])  # (B*L2, Lkv, headdim)
+#         v_flat = v.reshape(-1, v.shape[-2], v.shape[-1])
+#         cu_seqlens = torch.zeros(B + 1, dtype=torch.int32, device=x.device)
+#         cu_seqlens[1:] = torch.cumsum(seq_lengths, dim=0).int()
+#         # out: (batch_size, seqlen, nheads, headdim
         
-        out = flash_attn_varlen_func(
-                            q_flat, k_flat, v_flat,
-                            cu_seqlens_q=cu_seqlens,
-                            cu_seqlens_k=cu_seqlens,
-                            max_seqlen_q=1080, # The longest sequence in the batch
-                            max_seqlen_k=1080,
-                            causal=True
-                        )
+#         out = flash_attn_varlen_func(
+#                             q_flat, k_flat, v_flat,
+#                             cu_seqlens_q=cu_seqlens,
+#                             cu_seqlens_k=cu_seqlens,
+#                             max_seqlen_q=1080, # The longest sequence in the batch
+#                             max_seqlen_k=1080,
+#                             causal=True
+#                         )
         
-        out = out.reshape(B, Lq, -1)
-        x = x_ + self.drop_path(out)        
-        x = x + self.drop_path(self.mlp(self.norm2(x)))        
-        return x, None  # For consistency
+#         out = out.reshape(B, Lq, -1)
+#         x = x_ + self.drop_path(out)        
+#         x = x + self.drop_path(self.mlp(self.norm2(x)))        
+#         return x, None  # For consistency
 
 class MoEBlockFlashAttn(nn.Module):
 
@@ -497,72 +496,6 @@ class MoEBlockFlashAttn(nn.Module):
 
 
 
-
-# class PatchEmbed(nn.Module):
-#     """ Image to Patch Embedding
-#     """
-#     def __init__(self, img_size=224, patch_size=16, in_chans=3, embed_dim=768):
-#         super().__init__()
-#         img_size = to_2tuple(img_size)
-#         patch_size = to_2tuple(patch_size)
-#         num_patches = (img_size[1] // patch_size[1]) * (img_size[0] // patch_size[0])
-#         self.img_size = img_size
-#         self.patch_size = patch_size
-#         self.num_patches = num_patches
-
-#         self.proj = nn.Conv2d(in_chans, embed_dim, kernel_size=patch_size, stride=patch_size)
-#         self.norm = nn.LayerNorm(embed_dim)
-#         self.act = nn.GELU()
-#     def forward(self, x):
-#         B, C, H, W = x.shape
-#         # FIXME look at relaxing size constraints
-#         assert H == self.img_size[0] and W == self.img_size[1], \
-#             f"Input image size ({H}*{W}) doesn't match model ({self.img_size[0]}*{self.img_size[1]})."
-#         x = self.proj(x)
-#         x = self.norm(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
-#         return self.act(x)
-
-
-# class PatchEmbed2d(nn.Module):
-#     """ Image to Patch Embedding
-#     """
-#     def __init__(self, kernel_size=(8,8), in_chans=384, embed_dim=384):
-#         super().__init__()
-        
-#         self.proj = nn.Conv2d(in_chans, embed_dim, kernel_size=kernel_size, stride=kernel_size)
-#         self.norm = nn.LayerNorm(embed_dim)
-#         self.act = nn.GELU()
-#     def forward(self, x):
-                
-#         x = self.proj(x)
-#         x = self.norm(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)
-#         return self.act(x)
-
-
-# class PatchEmbed1d(nn.Module):
-#     """ Image to Patch Embedding
-#     """
-#     def __init__(self, conv_patch_size=2, in_chans=1, embed_dim=128, norm_layer=nn.LayerNorm):
-#         super().__init__()
-        
-#         self.conv_patch_size = conv_patch_size
-
-#         self.proj = nn.Conv1d(in_chans, embed_dim, kernel_size=conv_patch_size, stride=conv_patch_size)
-#         self.norm = norm_layer(embed_dim)
-#         self.act = nn.GELU()
-#     def forward(self, x):
-#         # B, L, C = x.shape
-#         # # FIXME look at relaxing size constraints
-#         # assert L == self.sig_len, \
-#         #     f"Input Signal length ({L}) doesn't match model ({self.sig_len})."
-        
-#         x = x.permute(0, 2, 1) # (B, C, L)
-#         x = self.proj(x)
-#         x = x.permute(0, 2, 1) # (B, L, C)
-
-#         x = self.norm(x)
-#         return self.act(x)
-
 class PatchEmbed(nn.Module):
     """ Image to Patch Embedding
     """
@@ -653,29 +586,29 @@ class ConvNextBlock(nn.Module):
         # x = input + self.drop_path(x)
         return x
 
-class PatchEmbed2(nn.Module):
-    """ Image to Patch Embedding
-    """
-    def __init__(self, sig_len=3000, conv_patch_sizes=[5,2], in_chans=1, embed_dim=[64,128]):
-        super().__init__()
+# class PatchEmbed2(nn.Module):
+#     """ Image to Patch Embedding
+#     """
+#     def __init__(self, sig_len=3000, conv_patch_sizes=[5,2], in_chans=1, embed_dim=[64,128]):
+#         super().__init__()
         
-        # num_patches = sig_len // conv_patch_size
-        self.sig_len = sig_len
-        self.conv_patch_sizes = conv_patch_sizes
-        # self.num_patches = num_patches
-        self.conv1 = ConvNextBlock(in_chans, embed_dim[0], kernel_size=self.conv_patch_sizes[0], stride=self.conv_patch_sizes[0])
-        self.conv2 = ConvNextBlock(embed_dim[0], embed_dim[1], kernel_size=self.conv_patch_sizes[1], stride=self.conv_patch_sizes[1])
+#         # num_patches = sig_len // conv_patch_size
+#         self.sig_len = sig_len
+#         self.conv_patch_sizes = conv_patch_sizes
+#         # self.num_patches = num_patches
+#         self.conv1 = ConvNextBlock(in_chans, embed_dim[0], kernel_size=self.conv_patch_sizes[0], stride=self.conv_patch_sizes[0])
+#         self.conv2 = ConvNextBlock(embed_dim[0], embed_dim[1], kernel_size=self.conv_patch_sizes[1], stride=self.conv_patch_sizes[1])
 
-    def forward(self, x):
-        B, L, C = x.shape
-        # FIXME look at relaxing size constraints
-        assert L == self.sig_len, \
-            f"Input Signal length ({L}) doesn't match model ({self.sig_len})."
-        x = self.conv1(x.permute(0,2,1))  # (B, C, L)
-        x = self.conv2(x)  # (B, C, L)
-        x = x.permute(0,2,1)  # (B, L, C)
+#     def forward(self, x):
+#         B, L, C = x.shape
+#         # FIXME look at relaxing size constraints
+#         assert L == self.sig_len, \
+#             f"Input Signal length ({L}) doesn't match model ({self.sig_len})."
+#         x = self.conv1(x.permute(0,2,1))  # (B, C, L)
+#         x = self.conv2(x)  # (B, C, L)
+#         x = x.permute(0,2,1)  # (B, L, C)
 
-        return x
+#         return x
 
 class PatchUpsample(nn.Module):
     """ Image to Patch Embedding
@@ -988,26 +921,3 @@ def rotate(u, pos_enc):
     # pos_enc = pos_enc[:num_tokens]
     return u * pos_enc.cos() + (rotate_half(u) * pos_enc.sin())
 
-
-"""
-batch_size = 2
-num_heads = 8
-seq_len = 64
-head_dim = 32
-
-# random queries and keys
-q = torch.randn(batch_size, num_heads, seq_len, head_dim)
-k = torch.randn(batch_size, num_heads, seq_len, head_dim)
-
-# frequency-encode positions 1 - 512
-pos_enc = freq_pos_enc(dim=head_dim, max_seq_len=512)
-
-# encode absolute positions into queries and keys
-q_rot = rotate(q, pos_enc)
-k_rot = rotate(k, pos_enc)
-
-# take inner product of queries and keys to obtain attention
-# matrices that have relative position information encoded
-attn = torch.einsum("b h i c, b h j c -> b h i j", q_rot, k_rot)
-assert attn.shape == (batch_size, num_heads, seq_len, seq_len)
-"""

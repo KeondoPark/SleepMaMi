@@ -42,9 +42,7 @@ class MambaBlock(nn.Module):
         if mask is not None: 
             x = x.masked_fill(~mask.unsqueeze(-1), 0.0)
         x = x_in + self.drop_path(x)        
-        # x = x + self.drop_path(self.mlp(self.norm2(x)))
-        # if mask is not None: 
-        #     x = x.masked_fill(~mask.unsqueeze(-1), 0.0)
+
         return x
 
 class SeqEncoder(nn.Module):

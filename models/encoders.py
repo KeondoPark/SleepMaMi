@@ -10,10 +10,10 @@ from models.utils import get_1d_sincos_pos_embed
 from einops import rearrange
 
 class MultiEncoder(nn.Module):
-    def __init__(self, sig_len=6000, patch_size=10, in_chans=1,
+    def __init__(self, sig_len=6000, patch_size=10, 
                  embed_dim=[16,32,64,128], depth=[2,2,4], num_heads=8,
                  specific_depth=[2,2,4],
-                 mlp_ratio=[4,4,4], norm_layer=nn.LayerNorm,
+                 mlp_ratio=4, norm_layer=nn.LayerNorm,
                  modalities=["EEG","EOG"], num_experts=2, num_experts_per=1,
                  use_shared=True, use_moe=True, mask_ratio=0.5, pos_enc='sinusoidal'):
         super().__init__()
@@ -62,18 +62,10 @@ class MultiEncoder(nn.Module):
             self.rope_lst.append(freq_pos_enc(dim = embed_dim[2+idx] // num_heads, max_seq_len = max_seq_len))
             
             if idx == 0: 
-                max_seq_len = round(max_seq_len / self.num_merge[idx] * (1 - mask_ratio))
-                # max_seq_len = round(max_seq_len / (self.num_merge[idx]))
+                max_seq_len = round(max_seq_len / self.num_merge[idx] * (1 - mask_ratio))                
             else:
                 max_seq_len = round(max_seq_len / self.num_merge[idx])
             
-            # (max_seq_len, dim)
-            # max_seq_len = round(max_seq_len / 2) if idx > 0 else round(max_seq_len / (5 * 2))
-            # max_seq_len = round(max_seq_len /2)
-        
-        # self.rope_lst.append(freq_pos_enc(dim = embed_dim[2] // num_heads, max_seq_len = (64 * 2 * 0.5) // 4))
-        
-        
 
         self.specific_encoders = nn.ModuleDict()
         self.specific_norms = nn.ModuleDict()
@@ -85,18 +77,17 @@ class MultiEncoder(nn.Module):
                 dim_curr = embed_dim[2+idx]
                 block_list.extend([
                     BlockFlashAttn(
-                        dim=dim_curr, num_heads=num_heads, mlp_ratio=mlp_ratio[2],  qkv_bias=True, qk_scale=None, norm_layer=norm_layer)
+                        dim=dim_curr, num_heads=num_heads, mlp_ratio=mlp_ratio,  qkv_bias=True, qk_scale=None, norm_layer=norm_layer)
                     for i in range(sd)])
                 dw = self.num_merge[idx]
-                # dw = 2
+                
                 if idx < len(self.specific_depth) - 1:
                     patch_merge_list.append(PatchMergeConv(embed_dim=dim_curr, exp_dim=embed_dim[2+idx+1], downsample=dw, norm_layer=norm_layer))
                 else:
-                    patch_merge_list.append(nn.Identity())
-                # patch_merge_list.append(PatchMergeConv(embed_dim=dim_curr, exp_dim=dim_curr, downsample=dw, norm_layer=norm_layer))
+                    patch_merge_list.append(nn.Identity())                
 
                 norm_layer_list.append(norm_layer(dim_curr))
-                    # no change in dim here
+                    
             self.specific_encoders[m] = nn.ModuleList(block_list)
             self.specific_patch_merge[m] = nn.ModuleList(patch_merge_list)
             self.specific_norms[m] = nn.ModuleList(norm_layer_list)      
@@ -113,11 +104,11 @@ class MultiEncoder(nn.Module):
                 dim_curr = embed_dim[2+idx]
                 block_list.extend([
                     block(
-                        dim=dim_curr, num_heads=num_heads, mlp_ratio=mlp_ratio[2],  qkv_bias=True, qk_scale=None, norm_layer=norm_layer,
+                        dim=dim_curr, num_heads=num_heads, mlp_ratio=mlp_ratio,  qkv_bias=True, qk_scale=None, norm_layer=norm_layer,
                         **kwargs)
                     for i in range(d)])
                 norm_layer_list.append(norm_layer(dim_curr))                
-                # dw = 5 if idx == 0 else 2
+                
                 dw = self.num_merge[idx]
                 # dw = 2
                 if idx < len(self.depth) - 1:                            
@@ -133,11 +124,9 @@ class MultiEncoder(nn.Module):
         self.initialize_weights()
 
     def initialize_weights(self):
-        # initialization        
-       
+        # initialization               
         pos_embed = get_1d_sincos_pos_embed(self.pos_embed.shape[-1], self.num_patches, cls_token=False)
-        self.pos_embed.data.copy_(torch.from_numpy(pos_embed).float().unsqueeze(0))
-        # torch.nn.init.normal_(self.cls_token, std=.02) 
+        self.pos_embed.data.copy_(torch.from_numpy(pos_embed).float().unsqueeze(0))        
 
     def forward(self, inputs, mask_dict, ids_keep_dict, modalities_to_use):        
         
@@ -148,15 +137,11 @@ class MultiEncoder(nn.Module):
         
         pe_list_0 = []
 
-        for i, m in enumerate(modalities_to_use):
-            idx = (i % 2) + 1
+        for i, m in enumerate(modalities_to_use):            
             x_raw, mask = inputs[m], mask_dict[m]
             mask = mask.view(x_raw.shape[0], -1, 1)  # (N, L, 1)            
             N = x_raw.shape[0]
             
-            
-            # mask_lg = mask_dict[f'lg_m{idx}']
-            # mask_lg = mask_lg.view(x_raw.shape[0], -1, 1)  # (N, L, 1)                
             x_proj = self.conv_encoders[m](x_raw)                 
             if m == 'SaO2':
                 repeat_factor = 100 // self.patch_size
@@ -224,38 +209,15 @@ class MultiEncoder(nn.Module):
                     pe = rearrange(pe, '(n m) l d -> n (m l) d', m = M)                    
                     
                 x_shared = rearrange(x_shared, 'm n l d -> n (m l) d', m = M)                
-                # randomly shuffle x_shared before feeding and restore the order after the block; this is to prevent the model from relying on a specific order of modalities                
-                # rand_inds = torch.randperm(x_shared.shape[1], device=x_shared.device)
-                # rand_inds = torch.arange(x_shared.shape[1], device=x_shared.device)  # (L*M)
-                # x_shared = x_shared[:, rand_inds, :]
-                # x_shared = rearrange(x_shared, 'n m l d -> n (m l) d', m = M)                
+                              
                 for blk in self.shared_encoder[ii:ii+curr_depth]:                    
                     x_shared, score = blk(x_shared, rope=pe if self.pos_enc == 'rope' else None)
-                    gating_scores.append(score)     
-                # x_shared = torch.scatter(x_shared, dim=1, index=rand_inds.unsqueeze(-1).expand_as(x_shared), src=x_shared)  # restore original order                                       
-                # print((F.normalize(x_shared.split(24, dim=1)[0], dim=-1) * F.normalize(x_shared.split(24, dim=1)[-1], dim=-1)).sum(-1))
+                    gating_scores.append(score)                     
                
                 x_shared = self.shared_norm[j](x_shared)
                 x_shared = rearrange(x_shared, 'n (m l) d -> m n l d', m = M)
                     
                 shared_list.append(x_shared)                   
-            
-            # for j, curr_depth in enumerate(self.depth):                
-            #     if j < len(self.depth) - 1: continue
-            #     if self.pos_enc == 'rope':                    
-            #         pe = self.rope_lst[j].unsqueeze(0).to(dtype=x_shared.dtype, device=x_shared.device)  # (1, max_seq_len, dim)
-            #         pe = pe.repeat(N * M, 1, 1)  # (N, max_seq_len, dim)
-            #         # pe = rearrange(pe, '(n m) l d -> n (m l) d', m = M)                    
-                    
-            #     x_shared = rearrange(x_shared, 'm n l d -> (m n) l d', m = M)                
-            #     for blk in self.shared_encoder[ii:ii+curr_depth]:                    
-            #         x_shared, score = blk(x_shared, rope=pe if self.pos_enc == 'rope' else None)
-            #         gating_scores.append(score)                  
-               
-            #     x_shared = self.shared_norm[j](x_shared)
-            #     x_shared = rearrange(x_shared, '(m n) l d -> m n l d', m = M)
-                    
-            #     shared_list.append(x_shared)                   
                 
             latents_shared = shared_list     
             
@@ -268,13 +230,13 @@ class MultiEncoder(nn.Module):
     
     
 class MultiEncoderClassification(MultiEncoder):
-    def __init__(self, sig_len=6000, patch_size=10, in_chans=1,
+    def __init__(self, sig_len=6000, patch_size=10,
                  embed_dim=[32,64,128], depth=[2,2,4], num_heads=8,
                  specific_depth=[2,2,2],
-                 mlp_ratio=[4,4,4], norm_layer=nn.LayerNorm,
+                 mlp_ratio=4, norm_layer=nn.LayerNorm,
                  modalities=["EEG","EOG"], num_experts=2, num_experts_per=1,
                  use_shared=True, use_moe=True, pos_enc='sinusoidal'):
-        super().__init__(sig_len=sig_len, patch_size=patch_size, in_chans=in_chans,
+        super().__init__(sig_len=sig_len, patch_size=patch_size,
                  embed_dim=embed_dim, depth=depth, num_heads=num_heads,
                  specific_depth=specific_depth,
                  mlp_ratio=mlp_ratio, norm_layer=norm_layer,
@@ -367,70 +329,6 @@ class MultiEncoderClassification(MultiEncoder):
                 
                 x_shared = self.shared_norm[j](x_shared) # (N, M * L, D)                                    
                 x_shared = rearrange(x_shared, 'n (m l) d -> m n l d', m = M)
-                latents_shared.append(x_shared)                        
-            # for j, curr_depth in enumerate(self.depth):                
-            #     if j < len(self.depth) - 1: continue
-            #     if self.pos_enc == 'rope':
-            #         pe = self.rope_lst[1].unsqueeze(0).to(dtype=x_shared.dtype, device=x_shared.device)  # (1, max_seq_len, dim)
-            #         lj = x_shared.shape[2]
-            #         pe = pe[:, :lj]
-            #         pe = pe.repeat(N*M, 1, 1)  # (N, max_seq_len, dim)                                    
-            #         # pe = rearrange(pe, '(n m) l d -> n (m l) d', m = M)
-                    
-            #     x_shared = rearrange(x_shared, 'm n l d ->  (m n) l d')  # (N*M, L, D)                
-
-            #     for blk in self.shared_encoder[ii:ii+curr_depth]:                    
-            #         x_shared, _ = blk(x_shared, rope=pe if self.pos_enc == 'rope' else None)                        
-                
-            #     x_shared = self.shared_norm[j](x_shared) # (N, M * L, D)                                    
-            #     x_shared = rearrange(x_shared, '(m n) l d -> m n l d', m = M)
-            #     latents_shared.append(x_shared)                        
+                latents_shared.append(x_shared)                                     
                 
         return latents_shared, latents_specific, gating_scores
-
-
-
-class Encoder(nn.Module):
-    def __init__(self, sig_len=[3000,600,150], patch_sizes=[5,4,2], in_chans=1,
-                 embed_dim=[32,64,128], depth=[2,2,11], num_heads=4,                 
-                 mlp_ratio=[4,4,4], norm_layer=nn.LayerNorm):
-        super().__init__()
-
-        # forward conv encoder; pass through the provided `in_chans` and allow patch_sizes alias
-        self.conv_encoder = ConvEncoder(sig_len=sig_len, patch_sizes=patch_sizes, in_chans=in_chans,
-                 embed_dim=embed_dim, depth=depth[:2], 
-                 mlp_ratio=mlp_ratio, norm_layer=norm_layer)
-
-        self.num_patches = self.conv_encoder.patch_embed3.num_patches
-
-        self.pos_embed = nn.Parameter(torch.zeros(1, self.num_patches, embed_dim[2]), requires_grad=False)
-
-        self.transformer_blocks = nn.ModuleList([
-            Block(
-                dim=embed_dim[2], num_heads=num_heads, mlp_ratio=mlp_ratio[2],  qkv_bias=True, qk_scale=None, norm_layer=norm_layer)
-            for i in range(depth[2])])
-        self.norm = norm_layer(embed_dim[-1])
-
-    def initialize_weights(self):
-        # initialization
-        # initialize (and freeze) pos_embed by sin-cos embedding
-        pos_embed = get_1d_sincos_pos_embed(self.pos_embed.shape[-1], self.num_patches, cls_token=False)
-        self.pos_embed.data.copy_(torch.from_numpy(pos_embed).float().unsqueeze(0))
-
-    def forward(self, x, mask, ids_keep):       
-
-        x, stage1_embed, stage2_embed = self.conv_encoder(x, mask)
-
-        x = x + self.pos_embed
-        x = torch.gather(x, dim=1, index=ids_keep.unsqueeze(-1).repeat(1, 1, x.shape[-1]))
-        stage1_embed = torch.gather(stage1_embed, dim=1, index=ids_keep.unsqueeze(-1).repeat(1, 1, stage1_embed.shape[-1]))
-        stage2_embed = torch.gather(stage2_embed, dim=1, index=ids_keep.unsqueeze(-1).repeat(1, 1, stage2_embed.shape[-1]))
-
-
-        # apply Transformer blocks
-        for blk in self.transformer_blocks:
-            x = blk(x)
-        x = x + stage1_embed + stage2_embed
-        x = self.norm(x)
-
-        return x

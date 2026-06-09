@@ -18,10 +18,10 @@ class ClassificationMultiConv1d(nn.Module):
     """ Masked Autoencoder with VisionTransformer backbone
     """    
 
-    def __init__(self, sig_len=6000, patch_size=10, in_chans=1,
+    def __init__(self, sig_len=6000, patch_size=10,
                  embed_dim=[32,64,128], depth=[2,2,4], specific_depth=[2,2], num_heads=8,
                  fusion_heads=8, fusion_depth=2,
-                 mlp_ratio=[4,4,4], norm_layer=nn.LayerNorm, num_classes=5,
+                 mlp_ratio=4, norm_layer=nn.LayerNorm, num_classes=5,
                  modalities=["EEG","EOG"], num_experts=2, num_experts_per=1,  
                  use_shared=True, use_moe=True, fusion_method='concat', 
                  use_revin=False, pos_enc='sinusoidal',  ft_task='sleep_staging'):
@@ -41,7 +41,7 @@ class ClassificationMultiConv1d(nn.Module):
         self.depth = depth
         self.pos_enc = pos_enc
 
-        self.encoder = MultiEncoderClassification(sig_len=sig_len, patch_size=patch_size, in_chans=in_chans,
+        self.encoder = MultiEncoderClassification(sig_len=sig_len, patch_size=patch_size,
                  embed_dim=embed_dim, depth=depth, num_heads=num_heads, specific_depth=specific_depth,
                  mlp_ratio=mlp_ratio, norm_layer=norm_layer,
                  modalities=self.modalities, num_experts=num_experts, num_experts_per=num_experts_per,
@@ -53,7 +53,7 @@ class ClassificationMultiConv1d(nn.Module):
                                          fusion_method=fusion_method, 
                                          fusion_depth=fusion_depth, 
                                          fusion_heads=fusion_heads,
-                                         mlp_ratio=mlp_ratio[0], 
+                                         mlp_ratio=mlp_ratio, 
                                          norm_layer=norm_layer, 
                                          pos_enc=pos_enc, 
                                          use_shared=use_shared, 
@@ -96,12 +96,8 @@ class ClassificationMultiConv1d(nn.Module):
     def forward_features(self, inputs):
 
 
-        modalities_to_use = sorted(list(inputs.keys()))
+        modalities_to_use = sorted(list(inputs.keys()))        
         
-        # latents_shared_lg: list of M x [N, L, lg_dim] tensors.  M: # modalities
-        # latents_shared_sm: list of M x [N, L, sm_per_lg, sm_dim] tensors.  M: # modalities
-        # latents_specific_lg: dictionary of [N, L, lg_dim] tensors. key: modality name
-        # latents_specific_sm: dictionary of [N*L, sm_per_lg, sm_dim] tensors. key: modality name                
         if self.use_revin:
             for i, m in enumerate(modalities_to_use):                
                 if m == 'SaO2':                    
@@ -138,10 +134,10 @@ class ClassificationMultiConv1dMamba(nn.Module):
     """ Masked Autoencoder with VisionTransformer backbone
     """    
 
-    def __init__(self, sig_len=6000, patch_size=10, in_chans=1,
+    def __init__(self, sig_len=6000, patch_size=10, 
                  embed_dim=[32,64,128], depth=[2,2,4], specific_depth=[2,2], num_heads=8,
                  seq_dim=512, seq_depth=2,
-                 mlp_ratio=[4,4,4], norm_layer=nn.LayerNorm, num_classes=5,
+                 mlp_ratio=4, norm_layer=nn.LayerNorm, num_classes=5,
                  modalities=["EEG","EOG"], num_experts=2, num_experts_per=1,  
                  use_shared=True, use_moe=True, fusion_method='concat', fusion_depth=2, fusion_heads=8,
                  use_revin=False, pos_enc='sinusoidal',
@@ -154,114 +150,52 @@ class ClassificationMultiConv1dMamba(nn.Module):
                  ):
         
         super().__init__()     
-    
-        self.sig_len = sig_len
-        self.patch_size = patch_size
-        self.modalities = modalities        
-        self.num_experts = num_experts
-        self.num_experts_per = num_experts_per        
-        self.use_shared = use_shared
-        self.use_moe = use_moe
-        self.fusion_method = fusion_method
-        self.embed_dim = embed_dim
-        self.pos_enc = pos_enc
-        self.pretrain = pretrain
-        self.ft_task = ft_task
-        self.use_micro = use_micro
-        self.demo_keys = demo_keys
-        self.use_lstm = use_lstm
-        self.cycle_len = cycle_len
-        self.use_transformer = use_transformer
-        self.simclr = simclr
-        self.simclr_temp = simclr_temp
-        self.dino = dino
-        self.dino_student_temp = dino_student_temp
-        self.dino_teacher_temp = dino_teacher_temp
-        self.dino_center_momentum = dino_center_momentum
-        self.dino_momentum = dino_momentum
+        # Consolidate simple config assignments to reduce repetition
+        _cfg = dict(
+            sig_len=sig_len,
+            patch_size=patch_size,
+            modalities=list(modalities),
+            num_experts=num_experts,
+            num_experts_per=num_experts_per,
+            use_shared=use_shared,
+            use_moe=use_moe,
+            fusion_method=fusion_method,
+            embed_dim=embed_dim,
+            pos_enc=pos_enc,
+            pretrain=pretrain,
+            ft_task=ft_task,
+            use_micro=use_micro,
+            demo_keys=list(demo_keys),
+            use_lstm=use_lstm,
+            cycle_len=cycle_len,
+            use_transformer=use_transformer,
+            simclr=simclr,
+            simclr_temp=simclr_temp,
+            dino=dino,
+            dino_student_temp=dino_student_temp,
+            dino_teacher_temp=dino_teacher_temp,
+            dino_center_momentum=dino_center_momentum,
+            dino_momentum=dino_momentum,
+        )
+        for _k, _v in _cfg.items():
+            setattr(self, _k, _v)
         
-        self.encoder = MultiEncoderClassification(sig_len=sig_len, patch_size=patch_size, in_chans=in_chans,
-                 embed_dim=embed_dim, depth=depth, num_heads=num_heads, specific_depth=specific_depth,
-                 mlp_ratio=mlp_ratio, norm_layer=norm_layer,
-                 modalities=self.modalities, num_experts=num_experts, num_experts_per=num_experts_per,
-                 use_shared=use_shared, use_moe=use_moe, pos_enc=pos_enc)
+        # Build core modules
+        self.encoder = self._build_encoder(sig_len, patch_size, embed_dim, depth, specific_depth,
+                                           num_heads, mlp_ratio, norm_layer, num_experts, num_experts_per,
+                                           use_shared, use_moe, pos_enc)
 
-        self.num_patches = self.encoder.num_patches                              
+        self.num_patches = self.encoder.num_patches
 
-        
-        self.fuser = FusionUpsampleBlock(dim_list=embed_dim[2:], 
-                                         fusion_method=fusion_method, 
-                                         fusion_depth=fusion_depth, 
-                                         fusion_heads=fusion_heads,
-                                         mlp_ratio=mlp_ratio[0], 
-                                         norm_layer=norm_layer, 
-                                         pos_enc=pos_enc, 
-                                         use_shared=use_shared, 
-                                         use_upsample=True, 
-                                         modalities=self.modalities)
-        
-        self.use_revin = use_revin
-        if self.use_revin:
-            self.revin = nn.ModuleDict()
-            for m in self.modalities:
-                if m != 'SaO2':
-                    self.revin[m] = RevIN(num_features=1, affine=False)      
-        
-        if self.use_micro:                
-            self.micro_head = nn.Linear(embed_dim[-1] * len(self.modalities), num_classes)
-            
-        else:
-            self.bidi = bidi                    
-            self.proj = nn.Linear(embed_dim[-1] * len(self.modalities), seq_dim)            
-            self.sequence_encoder = SeqEncoder(seq_dim=seq_dim, 
-                                            depth=seq_depth, 
-                                            d_state=d_state, 
-                                            d_conv=d_conv, 
-                                            expand=expand, 
-                                            bidi=bidi, 
-                                            use_transformer=use_transformer,
-                                            norm_layer=norm_layer)
-            
-            out_dim = seq_dim * 2 if self.bidi else seq_dim
-            out_dim += embed_dim[-1] * len(self.modalities)  # concat micro-fusion features       
-            
-            if self.pretrain:
-                # Projection head for contrastive learning
-                self.contr_head = nn.Sequential(
-                    nn.Linear(seq_dim, seq_dim),
-                    nn.ReLU(),
-                    nn.Linear(seq_dim, seq_dim)
-                )
-                
-                self.koleo_weight = 0.01
-                self.tau = 0.1
-                self.upsilon = 0.5
-                
-                if self.dino:                    
-                    self.teacher_contr_head = None
-                    self.register_buffer('dino_center_f', torch.zeros(1, seq_dim))
-                    self.register_buffer('dino_center_r', torch.zeros(1, seq_dim))
-            else:
-                if self.use_lstm:
-                    if self.ft_task == 'diagnosis':
-                        self.head = DiagnosisFinetuneFullLSTMCOXPHWithDemo(input_dim=out_dim, 
-                                                                            embed_dim=128,
-                                                                            num_classes=num_classes)                        
-                    else:
-                        self.head = SleepEventLSTMClassifier(input_dim=out_dim,
-                                                             embed_dim=128,
-                                                             num_classes=num_classes,
-                                                             num_heads=4,)
-                else:
-                    self.head = nn.Linear(out_dim, num_classes)
-                # if self.use_disease_head:
-                #     self.head = DiagnosisFinetuneFullLSTMCOXPHWithDemo(embed_dim=out_dim, num_classes=num_classes)
-                # else:
-                #     # self.head = SleepEventLSTMClassifier(input_dim=out_dim,
-                #     #                                      embed_dim=128,
-                #     #                                      num_classes=num_classes,
-                #     #                                      num_heads=4,)
-                #     self.head = nn.Linear(out_dim, num_classes)
+        self.fuser = self._build_fuser(embed_dim, fusion_method, fusion_depth, fusion_heads,
+                                       mlp_ratio, norm_layer, pos_enc, use_shared)
+
+        # ReVin (optional)
+        self._build_revin(use_revin)
+
+        # Heads and sequence modules
+        self._build_heads(embed_dim, num_classes, bidi, seq_dim, seq_depth, d_state, d_conv, expand,
+                          use_micro, use_lstm, use_transformer, norm_layer)
                 
         self.apply(self._init_weights)
         if self.pretrain and self.dino:
@@ -290,6 +224,77 @@ class ClassificationMultiConv1dMamba(nn.Module):
             nn.init.constant_(m.bias, 0)
             nn.init.constant_(m.weight, 1.0) 
 
+    # --- Helper builders -------------------------------------------------
+    def _build_encoder(self, sig_len, patch_size, embed_dim, depth, specific_depth,
+                       num_heads, mlp_ratio, norm_layer, num_experts, num_experts_per,
+                       use_shared, use_moe, pos_enc):
+        return MultiEncoderClassification(sig_len=sig_len, patch_size=patch_size,
+                                          embed_dim=embed_dim, depth=depth, num_heads=num_heads, specific_depth=specific_depth,
+                                          mlp_ratio=mlp_ratio, norm_layer=norm_layer,
+                                          modalities=self.modalities, num_experts=num_experts, num_experts_per=num_experts_per,
+                                          use_shared=use_shared, use_moe=use_moe, pos_enc=pos_enc)
+
+    def _build_fuser(self, embed_dim, fusion_method, fusion_depth, fusion_heads,
+                     mlp_ratio, norm_layer, pos_enc, use_shared):
+        return FusionUpsampleBlock(dim_list=embed_dim[2:], 
+                                   fusion_method=fusion_method, 
+                                   fusion_depth=fusion_depth, 
+                                   fusion_heads=fusion_heads,
+                                   mlp_ratio=mlp_ratio, 
+                                   norm_layer=norm_layer, 
+                                   pos_enc=pos_enc, 
+                                   use_shared=use_shared, 
+                                   use_upsample=True, 
+                                   modalities=self.modalities)
+
+    def _build_revin(self, use_revin):
+        self.use_revin = use_revin
+        if self.use_revin:
+            self.revin = nn.ModuleDict()
+            for m in self.modalities:
+                if m != 'SaO2':
+                    self.revin[m] = RevIN(num_features=1, affine=False)
+
+    def _build_heads(self, embed_dim, num_classes, bidi, seq_dim, seq_depth, d_state, d_conv, expand,
+                     use_micro, use_lstm, use_transformer, norm_layer=nn.LayerNorm):
+        # micro head
+        if use_micro:
+            self.micro_head = nn.Linear(embed_dim[-1] * len(self.modalities), num_classes)
+            return
+
+        # sequence / macro heads
+        self.bidi = bidi
+        self.proj = nn.Linear(embed_dim[-1] * len(self.modalities), seq_dim)
+        self.sequence_encoder = SeqEncoder(seq_dim=seq_dim, depth=seq_depth, d_state=d_state, d_conv=d_conv,
+                                          expand=expand, bidi=bidi, use_transformer=use_transformer,
+                                          norm_layer=norm_layer)
+
+        out_dim = seq_dim * 2 if self.bidi else seq_dim
+        out_dim += embed_dim[-1] * len(self.modalities)
+
+        if self.pretrain:
+            # Projection head for contrastive learning
+            self.contr_head = nn.Sequential(
+                nn.Linear(seq_dim, seq_dim),
+                nn.ReLU(),
+                nn.Linear(seq_dim, seq_dim)
+            )
+            self.koleo_weight = 0.01
+            self.tau = 0.1
+            self.upsilon = 0.5
+            if self.dino:
+                self.teacher_contr_head = None
+                self.register_buffer('dino_center_f', torch.zeros(1, seq_dim))
+                self.register_buffer('dino_center_r', torch.zeros(1, seq_dim))
+        else:
+            if use_lstm:
+                if self.ft_task == 'diagnosis':
+                    self.head = DiagnosisFinetuneFullLSTMCOXPHWithDemo(input_dim=out_dim, embed_dim=128, num_classes=num_classes)
+                else:
+                    self.head = SleepEventLSTMClassifier(input_dim=out_dim, embed_dim=128, num_classes=num_classes, num_heads=4)
+            else:
+                self.head = nn.Linear(out_dim, num_classes)
+
     
 
     def forward_features(self, inputs, mask=None):
@@ -297,7 +302,6 @@ class ClassificationMultiConv1dMamba(nn.Module):
 
         m = modalities_to_use[0]
         N, L, _  = inputs[m].shape
-        # N, L = mask.shape
               
         
         if mask is not None:
@@ -354,134 +358,88 @@ class ClassificationMultiConv1dMamba(nn.Module):
         
     def forward(self, sig, mask=None, demo=None):
         if self.pretrain and self.dino:
-            if self.simclr:
-                raise ValueError("DINO and SimCLR cannot be enabled at the same time.")
-            if self.teacher_encoder is None:
-                raise ValueError("DINO teacher modules are not initialized. Call init_teacher() after loading checkpoints.")
-            if mask is None:
-                raise ValueError("DINO pretraining requires a valid mask.")
-            if isinstance(sig, (tuple, list)):
-                if len(sig) != 2:
-                    raise ValueError("DINO expects exactly two views in a list/tuple.")
-                sig1, sig2 = sig
-            elif isinstance(sig, dict) and 'view1' in sig and 'view2' in sig:
-                sig1, sig2 = sig['view1'], sig['view2']
-            else:
-                raise ValueError("DINO expects inputs as (view1, view2) or a dict with 'view1'/'view2'.")            
-
-            z1_f_s, z1_r_s = self._dino_representation(sig1, mask, use_teacher=False)
-            z2_f_s, z2_r_s = self._dino_representation(sig2, mask, use_teacher=False)
+            return self._forward_dino(sig, mask)
             
-            z1_f_s = self.contr_head(z1_f_s)
-            z1_r_s = self.contr_head(z1_r_s)
-            z2_f_s = self.contr_head(z2_f_s)
-            z2_r_s = self.contr_head(z2_r_s)
-
-            with torch.no_grad():
-                z1_f_t, z1_r_t = self._dino_representation(sig1, mask, use_teacher=True)
-                z2_f_t, z2_r_t = self._dino_representation(sig2, mask, use_teacher=True)
-                z1_f_t = self.teacher_contr_head(z1_f_t)
-                z1_r_t = self.teacher_contr_head(z1_r_t)
-                z2_f_t = self.teacher_contr_head(z2_f_t)
-                z2_r_t = self.teacher_contr_head(z2_r_t)
-                self._update_dino_center(torch.cat([z1_f_t.mean(1), z2_f_t.mean(1)], dim=0), 
-                                         torch.cat([z1_r_t.mean(1), z2_r_t.mean(1)], dim=0))
-            
-            num_seg = z2_f_s.shape[1]
-            loss_fwd, loss_bwd = 0.0, 0.0
-            for s in range(num_seg):
-                loss_fwd += self.dino_loss(z1_f_s[:,s], z2_f_t[:,s], fwd=True)
-                loss_fwd += self.dino_loss(z2_f_s[:,s], z1_f_t[:,s], fwd=True)
-                loss_bwd += self.dino_loss(z1_r_s[:,s], z2_r_t[:,s], fwd=False)
-                loss_bwd += self.dino_loss(z2_r_s[:,s], z1_r_t[:,s], fwd=False)
-            loss = (loss_fwd + loss_bwd) / 2 / 2
-            
-            return loss
 
         if self.pretrain and self.simclr:            
-            if mask is None:
-                raise ValueError("SimCLR pretraining requires a valid mask.")
-            if isinstance(sig, (tuple, list)):
-                if len(sig) != 2:
-                    raise ValueError("SimCLR expects exactly two views in a list/tuple.")
-                sig1, sig2 = sig
-            elif isinstance(sig, dict) and 'view1' in sig and 'view2' in sig:
-                sig1, sig2 = sig['view1'], sig['view2']
-            else:
-                raise ValueError("SimCLR expects inputs as (view1, view2) or a dict with 'view1'/'view2'.")
-
-            if self.bidi:             
-                z1_f, z1_r = self._simclr_representation(sig1, mask)   
-                z2_f, z2_r = self._simclr_representation(sig2, mask)   
-                
-                z1_f = self.contr_head(z1_f)
-                z1_r = self.contr_head(z1_r)
-                z2_f = self.contr_head(z2_f)
-                z2_r = self.contr_head(z2_r)                
-                
-                num_seg = z1_f.shape[1]
-                loss_fwd, loss_bwd = 0.0, 0.0
-                for s in range(num_seg):
-                    loss_fwd += self.simclr_loss(z1_f[:,s], z2_f[:,s])
-                    loss_bwd += self.simclr_loss(z1_r[:,s], z2_r[:,s])                
-                loss = (loss_fwd + loss_bwd) / 2
-            else:
-                z1 = self._simclr_representation(sig1, mask)
-                z2 = self._simclr_representation(sig2, mask)
-                loss = self.simclr_loss(self.contr_head(z1), self.contr_head(z2))
-            
-            return loss
+           return self._forward_simclr(sig, mask)
 
         feats = self.forward_features(sig, mask=mask)
+        
+        x_macro, x_micro = feats
+        
         # Pretraining
         if self.pretrain:        
             if self.bidi:
-                (xf, xr), _ = feats                
+                xf, xr = x_macro                
                 loss_fwd = self.forward_loss(xf, demo, mask)
                 loss_bwd = self.forward_loss(xr, demo, mask)
                 loss = (loss_fwd + loss_bwd) / 2            
-            else:
-                xf, _ = feats
-                loss = self.forward_loss(xf, demo, mask)
+            else:                
+                loss = self.forward_loss(x_macro, demo, mask)
             return loss
         
         # Inference / Finetuning
         if not self.use_micro and self.bidi:
-            (x_macro_f, x_macro_r), x_micro = feats
-            x_macro_r = flip_padded_sequences(x_macro_r, mask)
-            x_macro = torch.cat([x_macro_f, x_macro_r], dim=-1)
-        else:
-            x_macro, x_micro = feats
+            xf, xr = x_macro
+            xr = flip_padded_sequences(xr, mask)
+            x_macro = torch.cat([xf, xr], dim=-1)
+        # else:
+        #     x_macro, x_micro = feats
+            
+        # if not self.use_micro and self.bidi:
+        #     (x_macro_f, x_macro_r), x_micro = feats
+        #     x_macro_r = flip_padded_sequences(x_macro_r, mask)
+        #     x_macro = torch.cat([x_macro_f, x_macro_r], dim=-1)
+        # else:
+        #     x_macro, x_micro = feats
             # x = torch.cat([xf, x_micro], dim=-1)        
-            
-        if self.ft_task in ['diagnosis', 'age' ,'sex', 'ahi']:            
-            B = x_micro.shape[0]
-            lengths = mask.sum(dim=1).long()  # (B,)
-            if self.use_micro:                
-                x_micro = torch.stack([x_micro[i, :lengths[i]].mean(dim=0) for i in range(B)])                
-                x = self.micro_head(x_micro)
+        
+        B = x_micro.shape[0]
+        lengths = mask.sum(dim=1).long()  # (B,)        
+        
+        if self.use_micro:
+            if self.ft_task in ['diagnosis', 'age', 'sex', 'ahi']:
+                x_micro = torch.stack([x_micro[i, :lengths[i]].mean(dim=0) for i in range(B)])
+            x = self.micro_head(x_micro)
+        else:
+            x_mami = torch.cat([x_macro, x_micro], dim=-1)
+            if self.use_lstm:
+                x = self.head(x_mami, mask, demo)                                
             else:
-                x_mami = torch.cat([x_macro, x_micro], dim=-1)
-                if self.use_lstm:
-                    x = self.head(x_mami, mask, demo)                                
-                else:
+                if self.ft_task in ['diagnosis', 'age', 'sex', 'ahi']:
                     x_mami = torch.stack([x_mami[i, :lengths[i]].mean(dim=0) for i in range(B)])
-                    x = self.head(x_mami)
+                x = self.head(x_mami)
+        return x
             
-            # x = self.disease_head(x, mask, demo)
-            return x
-        else:            
-            if self.use_micro:
-                x = self.micro_head(x_micro)
-            else:
-                x_mami = torch.cat([x_macro, x_micro], dim=-1)
-                # x = self.head(x_mami)            
-                if self.use_lstm:
-                    x = self.head(x_mami, mask)            
-                else:
-                    x = self.head(x_mami)
-            x = rearrange(x, 'n1 n2 d -> n1 d n2')
-            return x
+        
+        
+        # if self.ft_task in ['diagnosis', 'age' ,'sex', 'ahi']:            
+        #     B = x_micro.shape[0]
+        #     lengths = mask.sum(dim=1).long()  # (B,)
+        #     if self.use_micro:                
+        #         x_micro = torch.stack([x_micro[i, :lengths[i]].mean(dim=0) for i in range(B)])                
+        #         x = self.micro_head(x_micro)
+        #     else:
+        #         x_mami = torch.cat([x_macro, x_micro], dim=-1)
+        #         if self.use_lstm:
+        #             x = self.head(x_mami, mask, demo)                                
+        #         else:
+        #             x_mami = torch.stack([x_mami[i, :lengths[i]].mean(dim=0) for i in range(B)])
+        #             x = self.head(x_mami)
+        #     return x
+        # else:            
+        #     if self.use_micro:
+        #         x = self.micro_head(x_micro)
+        #     else:
+        #         x_mami = torch.cat([x_macro, x_micro], dim=-1)
+        #         # x = self.head(x_mami)            
+        #         if self.use_lstm:
+        #             x = self.head(x_mami, mask)            
+        #         else:
+        #             x = self.head(x_mami)
+        #     x = rearrange(x, 'n1 n2 d -> n1 d n2')
+        #     return x
 
     def forward_loss(self, xf, demo, mask):
         """
@@ -557,8 +515,6 @@ class ClassificationMultiConv1dMamba(nn.Module):
                 seq1_last = xf[torch.arange(N, device=xf.device), mask_len - 1]
                 seq1_last = self.contr_head(seq1_last)
                 seq1_last = F.normalize(seq1_last, p=2, dim=-1)    
-            
-            
 
             if num_seg < 1:            
                 seq1 = seq1_last.unsqueeze(1)
@@ -607,17 +563,85 @@ class ClassificationMultiConv1dMamba(nn.Module):
         # print("## Loss1:", loss1.item(), " KoLeo:", koleo_loss.item())
          
         return loss1
+    
+    def _forward_dino(self, sig, mask):
+        if self.simclr:
+            raise ValueError("DINO and SimCLR cannot be enabled at the same time.")
+        if self.teacher_encoder is None:
+            raise ValueError("DINO teacher modules are not initialized. Call init_teacher() after loading checkpoints.")
+        if mask is None:
+            raise ValueError("DINO pretraining requires a valid mask.")
+        if isinstance(sig, (tuple, list)):
+            if len(sig) != 2:
+                raise ValueError("DINO expects exactly two views in a list/tuple.")
+            sig1, sig2 = sig
+        elif isinstance(sig, dict) and 'view1' in sig and 'view2' in sig:
+            sig1, sig2 = sig['view1'], sig['view2']
+        else:
+            raise ValueError("DINO expects inputs as (view1, view2) or a dict with 'view1'/'view2'.")            
 
-    # def _simclr_representation(self, sig, mask):
-    #     feats = self.forward_features(sig, mask=mask)
+        z1_f_s, z1_r_s = self._dino_representation(sig1, mask, use_teacher=False)
+        z2_f_s, z2_r_s = self._dino_representation(sig2, mask, use_teacher=False)
         
-    #     x_macro, _ = feats
-    #     if self.bidi:
-    #         x_macro_f, x_macro_r = x_macro
-    #         x = torch.cat([x_macro_f, x_macro_r], dim=-1)
-    #     else:
-    #         x = x_macro
-    #     return self._masked_mean(x, mask)
+        z1_f_s = self.contr_head(z1_f_s)
+        z1_r_s = self.contr_head(z1_r_s)
+        z2_f_s = self.contr_head(z2_f_s)
+        z2_r_s = self.contr_head(z2_r_s)
+
+        with torch.no_grad():
+            z1_f_t, z1_r_t = self._dino_representation(sig1, mask, use_teacher=True)
+            z2_f_t, z2_r_t = self._dino_representation(sig2, mask, use_teacher=True)
+            z1_f_t = self.teacher_contr_head(z1_f_t)
+            z1_r_t = self.teacher_contr_head(z1_r_t)
+            z2_f_t = self.teacher_contr_head(z2_f_t)
+            z2_r_t = self.teacher_contr_head(z2_r_t)
+            self._update_dino_center(torch.cat([z1_f_t.mean(1), z2_f_t.mean(1)], dim=0), 
+                                        torch.cat([z1_r_t.mean(1), z2_r_t.mean(1)], dim=0))
+        
+        num_seg = z2_f_s.shape[1]
+        loss_fwd, loss_bwd = 0.0, 0.0
+        for s in range(num_seg):
+            loss_fwd += self.dino_loss(z1_f_s[:,s], z2_f_t[:,s], fwd=True)
+            loss_fwd += self.dino_loss(z2_f_s[:,s], z1_f_t[:,s], fwd=True)
+            loss_bwd += self.dino_loss(z1_r_s[:,s], z2_r_t[:,s], fwd=False)
+            loss_bwd += self.dino_loss(z2_r_s[:,s], z1_r_t[:,s], fwd=False)
+        loss = (loss_fwd + loss_bwd) / 2 / 2
+        
+        return loss
+    
+    def _forward_simclr(self, sig, mask):
+        if mask is None:
+            raise ValueError("SimCLR pretraining requires a valid mask.")
+        if isinstance(sig, (tuple, list)):
+            if len(sig) != 2:
+                raise ValueError("SimCLR expects exactly two views in a list/tuple.")
+            sig1, sig2 = sig
+        elif isinstance(sig, dict) and 'view1' in sig and 'view2' in sig:
+            sig1, sig2 = sig['view1'], sig['view2']
+        else:
+            raise ValueError("SimCLR expects inputs as (view1, view2) or a dict with 'view1'/'view2'.")
+
+        if self.bidi:             
+            z1_f, z1_r = self._simclr_representation(sig1, mask)   
+            z2_f, z2_r = self._simclr_representation(sig2, mask)   
+            
+            z1_f = self.contr_head(z1_f)
+            z1_r = self.contr_head(z1_r)
+            z2_f = self.contr_head(z2_f)
+            z2_r = self.contr_head(z2_r)                
+            
+            num_seg = z1_f.shape[1]
+            loss_fwd, loss_bwd = 0.0, 0.0
+            for s in range(num_seg):
+                loss_fwd += self.simclr_loss(z1_f[:,s], z2_f[:,s])
+                loss_bwd += self.simclr_loss(z1_r[:,s], z2_r[:,s])                
+            loss = (loss_fwd + loss_bwd) / 2
+        else:
+            z1 = self._simclr_representation(sig1, mask)
+            z2 = self._simclr_representation(sig2, mask)
+            loss = self.simclr_loss(self.contr_head(z1), self.contr_head(z2))
+        
+        return loss
     
     def _simclr_representation(self, sig, mask):
         feats = self.forward_features(sig, mask=mask)
@@ -696,20 +720,6 @@ class ClassificationMultiConv1dMamba(nn.Module):
         if mask is not None:
             nonmask_idx = torch.nonzero(mask.view(-1,)).squeeze(-1)
 
-        # for m in modalities_to_use:
-        #     inputs[m] = inputs[m].view(-1, self.sig_len, inputs[m].shape[-1])
-        #     if self.use_revin:
-        #         if m == 'SaO2':
-        #             inputs[m] = inputs[m][:, ::TARGET_RESAMPLE, :]
-        #         else:
-        #             inputs[m] = self.revin[m](inputs[m], mode='norm')
-        #         if mask is not None:
-        #             inputs[m] = torch.gather(
-        #                 inputs[m],
-        #                 dim=0,
-        #                 index=nonmask_idx.unsqueeze(-1).unsqueeze(-1).repeat(1, inputs[m].shape[1], inputs[m].shape[2])
-        #             )
-
         latents_shared, latents_specific, _ = encoder(inputs, modalities_to_use)
         latents_fused, _ = fuser(latents_shared, latents_specific)
 
@@ -770,12 +780,6 @@ class ClassificationMultiConv1dMamba(nn.Module):
                 param.requires_grad = False
             module.eval()
 
-    # def _masked_mean(self, x, mask):
-    #     if mask is None:
-    #         return x.mean(1)
-    #     mask = mask.to(dtype=x.dtype)
-    #     denom = mask.sum(dim=1, keepdim=True).clamp(min=1.0)
-    #     return (x * mask.unsqueeze(-1)).sum(dim=1) / denom
 
     def simclr_loss(self, z1, z2):
         z1 = F.normalize(z1, p=2, dim=-1)

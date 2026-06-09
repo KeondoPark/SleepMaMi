@@ -77,23 +77,8 @@ class Pretrain_Dataset(Dataset):
         self.sig_len_target = sig_len_target
         self.datasets = []
 
-        # for dataset, subject_name in self.data_list:
-            # label_path = os.path.join(self.data_root, LABELS_PATH[dataset], f'{subject_name}_ann.npy')
-            # labels = np.load(label_path).astype(np.int64) # (num_epochs, 1)
-            # self.total_num_epochs += len(labels)
-            
-            # self.total_num_epochs += subject_data['num_epochs'][()]
-            # self.subject_epoch_dict[subject_name] = (dataset, labels)
-            # self.all_labels.append(labels)
-            # self.datasets.append(dataset)
-
-        # self.datasets = set(self.datasets)
         # What datasets are used? phy, kiss, shhs1,...
         self.datasets = set([d[0] for d in self.data_list])        
-
-        # self.all_labels = np.reshape(np.concatenate(self.all_labels, axis=0), -1)
-        # # if num_classes : 4, labels : {0,1,2,3,4}->{0,1,1,2,3}        
-        #     self.all_labels = np.array([self.label_change[label] for label in self.all_labels])
         
         self.data_dict = {}
         self.stats = {}
@@ -117,18 +102,12 @@ class Pretrain_Dataset(Dataset):
                     self.sig_info_dict[f'{dataset}/{m}/{chn}'] = sig_info
                     sum_mu, sum_musq, cnt = 0.0, 0.0, 0.0
                     for k, v in sig_info['sig_info'].items():
-                        # if k != 'data_shape':                            
-                            # k : subject name, v : {'pos': (start, end), 'stats': {'mean': , 'meansq': , 'std': }}
-                            
                         if (dataset, k) in self.data_list:
                             start, end = v['pos']
                             mu, musq = v['stats']['sum'], v['stats']['sumsq']
                             sum_mu += mu
                             sum_musq += musq
-                            cnt += (end - start)
-                            # if end - start > EPOCH_LEN_MAX:
-                            #     print(f"Warning: cnt exceeded EPOCH_LEN_MAX for {dataset}, {k}. Epochs counted: {end - start}")
-                        # length = max(length, end)
+                            cnt += (end - start)                            
 
                     self.data_dict[f'{dataset}/{m}/{chn}'] = np.memmap(os.path.join(chn_grp_dir, f'{chn}.mmap'), dtype="float32", 
                                                                        mode="r", 
@@ -163,9 +142,6 @@ class Pretrain_Dataset(Dataset):
 
         self.total_num_epochs = len(index_map)
 
-        # for subject_name, (dataset, labels) in self.subject_epoch_dict.items():
-        #     for epoch, label in enumerate(labels):
-        #         index_map.append((dataset, subject_name, epoch, label))        
         return index_map
     
     def __getitem__(self, idx, modalities_override=None):
@@ -203,9 +179,9 @@ class Pretrain_Dataset(Dataset):
                     
             sig_info = self.sig_info_dict[f'{dataset}/{m}/{chn}']            
             
-            sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
-            signals = self.data_dict[f'{dataset}/{m}/{chn}'][sub_start:sub_end]            
             ## READ MMAP DATA ##
+            sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
+            signals = self.data_dict[f'{dataset}/{m}/{chn}'][sub_start:sub_end]                        
             
             sig_len_epoch = signals.shape[1] # Assume signal shape (num_epochs, sig_len_epoch, 1)
             Hz = sig_len_epoch // 30  # Assuming 30 seconds per epoch
@@ -229,10 +205,10 @@ class Pretrain_Dataset(Dataset):
                 target_signal = (torch.clamp(target_signal, 0.7, 1.0) - 0.7) / 0.3
                 
             else:
-                std = self.stats[f'{dataset}/{m}/{chn}']['std']
-                signal_epoch = signal_epoch * 1 / std
-                # if dataset in ['kiss', 'kvss']:
-                #     signal_epoch = signal_epoch * 1e4
+                # Normalize the signal using the pre-computed mean and std for each channel all records in each dataset
+                # This helps relieve the precision issue when bfloat16 is used for training
+                std = self.stats[f'{dataset}/{m}/{chn}']['std']                
+                signal_epoch = signal_epoch * 1 / std                
                 if Hz != TARGET_RESAMPLE:
                     resampled = librosa.resample(signal_epoch, orig_sr=sig_len_epoch//30, target_sr=TARGET_RESAMPLE, axis=0, res_type='soxr_qq')                               
                 else:
@@ -291,16 +267,7 @@ class SFT_Dataset(Pretrain_Dataset):
                 labels = np.load(label_path).astype(np.int64) # (num_epochs, 1)
             
             if self.ft_task == 'apnea_seg':
-                labels = labels.reshape(-1,)
-                # start = epoch*30 - shift
-                # end = start + self.sig_len_target
-                # if end > len(labels):
-                #     end = len(labels)                    
-                #     labels_slice = np.concatenate([labels[start:], labels[-shift:]], axis=0)
-                # elif start < 0:
-                #     labels_slice = np.concatenate([labels[:-start], labels[:end]], axis=0)
-                # else:
-                #     labels_slice = labels[start:end]
+                labels = labels.reshape(-1,)                
                 labels_slice = labels[epoch*30 : (epoch+1)*30]
                 
                 if self.num_classes == 2:
@@ -326,14 +293,9 @@ class SFT_Dataset(Pretrain_Dataset):
         inputs = dict()               
         modalities_to_use = modalities_override if modalities_override is not None else self.modalities
         
-        
-
         shift = (self.sig_len_target - 30) // 2
         
-        for m in modalities_to_use:                        
-            # chn_grp_dir = os.path.join(self.data_root, DATASET_PATH[dataset], m)
-            # if not os.path.exists(chn_grp_dir):
-            #     chn_grp_dir = os.path.join(self.data_root, DATASET_PATH[dataset], self.mode, m)
+        for m in modalities_to_use:                                    
             chns = self.chn_grp_map[f'{dataset}/{m}']            
             if self.mode == 'train':            
                 chn = random.choice(chns)
@@ -345,10 +307,8 @@ class SFT_Dataset(Pretrain_Dataset):
             
             # signals = np.load(os.path.join(self.signals_path, m, chn, f'{subject_name}.npy')) # (num_epochs, sampling rate * duration, # channles)            
             ## READ MMAP DATA ##
-            signals = self.data_dict[f'{dataset}/{m}/{chn}']
-            # info_path = os.path.join(self.data_root, DATASET_PATH[dataset], m, f'{chn}.pickle')
+            signals = self.data_dict[f'{dataset}/{m}/{chn}']            
             sig_info = self.sig_info_dict[f'{dataset}/{m}/{chn}']
-
             sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
             sub_epochs = sub_end - sub_start
             ## READ MMAP DATA ##                       
@@ -372,13 +332,12 @@ class SFT_Dataset(Pretrain_Dataset):
                 resampled = signal_epoch
                 target_signal = torch.tensor(resampled, dtype=torch.float32)
                 if Hz != TARGET_RESAMPLE:
-                    target_signal = target_signal.repeat_interleave(TARGET_RESAMPLE, dim=0)
-                # target_signal = torch.clamp(target_signal, 0.0, 1.0)
+                    target_signal = target_signal.repeat_interleave(TARGET_RESAMPLE, dim=0)                
                 target_signal = (torch.clamp(target_signal, 0.7, 1.0) - 0.7) / 0.3
                 
             else:
-                # if dataset in ['kiss', 'kvss']:
-                #     signal_epoch = signal_epoch * 1e4
+                # Normalize the signal using the pre-computed mean and std for each channel all records in each dataset
+                # This helps relieve the precision issue when bfloat16 is used for training
                 std = self.stats[f'{dataset}/{m}/{chn}']['std']
                 signal_epoch = signal_epoch * 1 / std
                 if Hz != TARGET_RESAMPLE:                    
@@ -412,20 +371,20 @@ class Seq_Dataset(Pretrain_Dataset):
                 ):
         super().__init__(data_root, data_list, transforms, split, mode, num_classes, modalities, sig_len_target)
 
-        
         self.num_classes = num_classes        
         self.get_demographics()
         self.epoch_accum = 0
         self.seq_truncate = seq_truncate
-        self.max_num_epochs = EPOCH_LEN_MAX if seq_truncate else 1440  # Will be updated in create_index_full if seq_truncate is False
+        self.max_num_epochs = EPOCH_LEN_MAX if seq_truncate else 1440
         self.min_num_epochs = EPOCH_LEN_MIN if seq_truncate else 0
         self.pretrain_macro = pretrain_macro
         self.dual_views = dual_views
+        self.ft_task = ft_task
+        
         self.create_index_full()      
         print("Max length:", self.max_num_epochs)
         
         if not self.pretrain_macro:
-            self.ft_task = ft_task
             self.get_labels()
 
     def reshuffle_full_night_index(self):
@@ -438,131 +397,135 @@ class Seq_Dataset(Pretrain_Dataset):
         if not self.pretrain_macro:
             self.get_labels()
     
+    def _validate_demographics(self, dataset, subject_name):
+        """Validate demographics data for a subject. Returns (is_valid, age, bmi)."""
+        demo = self.demographics.get(f'{dataset}/{subject_name}', {})
+        
+        age = demo.get('Age', None)
+        sex = demo.get('Sex', None)
+        bmi = demo.get('BMI', None)
+        
+        # Validate age
+        if age is None or (isinstance(age, float) and math.isnan(age)):
+            print(f"Warning: Age is missing for {dataset}, {subject_name}. Skipping subject")
+            return False, None, None
+        
+        # Validate sex
+        if sex is None:
+            print(f"Warning: Sex is missing for {dataset}, {subject_name}. Skipping subject")
+            return False, None, None
+        
+        # Validate BMI
+        if bmi is None:
+            print(f"Warning: BMI is missing for {dataset}, {subject_name}. Skipping subject")
+            return False, None, None
+        
+        try:
+            bmi = float(bmi)
+        except (ValueError, TypeError):
+            print(f"Warning: BMI is not a number for {dataset}, {subject_name}. Skipping subject")
+            return False, None, None
+        
+        if isinstance(bmi, float) and math.isnan(bmi):
+            print(f"Warning: BMI is NaN for {dataset}, {subject_name}. Skipping subject")
+            return False, None, None
+        
+        return True, age, bmi
+    
     def create_index_full(self):
-        '''
-        Create index for the dataset
-        '''
-
+        '''Create index for the dataset'''
         index_map, len_map, ages, bmis = [], [], [], []
 
         for dataset, subject_name in self.data_list:
-            index_map_subject = []
             m = self.modalities[0]
             chn = self.chn_grp_map[f'{dataset}/{m}'][0]            
             sig_info = self.sig_info_dict[f'{dataset}/{m}/{chn}']            
             num_epochs = sig_info['sig_info'][subject_name]['pos'][1] - sig_info['sig_info'][subject_name]['pos'][0]
+            
             if not self.seq_truncate:
                 self.max_num_epochs = max(num_epochs, self.max_num_epochs)            
             
-            
             if num_epochs <= self.min_num_epochs:
-                print(f"Warning: Sequence length less than EPOCH_LEN_MIN for {dataset}, {subject_name}. \
-                      Num_epochs: {num_epochs}, skip this subject")
+                print(f"Warning: Sequence length < EPOCH_LEN_MIN for {dataset}, {subject_name}. Num_epochs: {num_epochs}, skipping")
                 continue
-            # if num_epochs > self.max_num_epochs:
-            #     print(f"Warning: No wake length exceeded EPOCH_LEN_MAX for {dataset}, {subject_name}.")
-            # if 'AHI' in self.demographics[f'{dataset}/{subject_name}'] and self.demographics[f'{dataset}/{subject_name}']['AHI'] > 15:
-            #     continue
-            if not self.pretrain_macro:                
+            
+            if not self.pretrain_macro:
+                # For finetuning, just collect subjects
                 index_map.append((dataset, subject_name))
                 continue
             
-            age = self.demographics[f'{dataset}/{subject_name}'].get('Age', None)
-            sex = self.demographics[f'{dataset}/{subject_name}'].get('Sex', None)
-            bmi = self.demographics[f'{dataset}/{subject_name}'].get('BMI', None)
-            # ahi = self.demographics[f'{dataset}/{subject_name}'].get('AHI', None)
-            
-            if age is None or math.isnan(age):
-                print (f"Warning: Age is None for {dataset}, {subject_name}. Skip this subject")
-                continue
-            if sex is None:
-                print (f"Warning: Sex is None for {dataset}, {subject_name}. Skip this subject")
-                continue
-                
-            if bmi is None:
-                print (f"Warning: BMI is None or NaN for {dataset}, {subject_name}. Skip this subject")                
+            # For pretraining with macro demographics, validate demographics
+            is_valid, age, bmi = self._validate_demographics(dataset, subject_name)
+            if not is_valid:
                 continue
             
-            if not isinstance(bmi, (int, float)):
-                try:
-                    bmi = float(bmi)
-                except:         
-                    print (f"Warning: BMI is not a number for {dataset}, {subject_name}. Skip this subject")                
-                    continue               
-            if math.isnan(bmi):
-                print (f"Warning: BMI is NaN for {dataset}, {subject_name}. Skip this subject")                
-                continue
-                    
-                        
-                
             ages.append(age)
             bmis.append(bmi)
-            len_map.append(num_epochs)            
+            len_map.append(num_epochs)
             index_map.append((dataset, subject_name))
         
-        # For supervised finetuning, no indexing required.
         if not self.pretrain_macro:
             self.index_map = index_map
             self.total_subjects = len(index_map)
             return
 
-        zipped_pairs = zip(index_map, len_map, ages, bmis)
+        # For pretraining: reorder by demographics and sequence length
+        self._reorder_index_by_demographics(index_map, len_map, ages, bmis)
+    
+    def _reorder_index_by_demographics(self, index_map, len_map, ages, bmis):
+        """Reorder index map by demographics and sequence length for balanced batching."""
+        zipped_pairs = list(zip(index_map, len_map, ages, bmis))
+        
+        # Alternate sorting by BMI (even epochs) and age (odd epochs)
         if self.epoch_accum % 2 == 0:
-            # Sort by bmi ascending
-            sorted_pairs = sorted(zipped_pairs, key=lambda x: x[3])
+            sorted_pairs = sorted(zipped_pairs, key=lambda x: x[3])  # Sort by BMI
         else:
-            # Sort by age ascending
-            sorted_pairs = sorted(zipped_pairs, key=lambda x: x[2])
-        index_map = [pair[0] for pair in sorted_pairs] # Sorted by age
-        len_map = [pair[1] for pair in sorted_pairs] # Sorted by age
+            sorted_pairs = sorted(zipped_pairs, key=lambda x: x[2])  # Sort by age
+        
+        index_map = [pair[0] for pair in sorted_pairs]
+        len_map = [pair[1] for pair in sorted_pairs]
         
         self.total_subjects = len(index_map)
-
-        num_age_grp = 4
         
+        # Group by age and apply secondary sorting within groups
+        num_age_grp = 4
         age_grp_size = self.total_subjects // num_age_grp
         age_groups = []
         residuals = []
+        
         for i in range(num_age_grp):
             start_idx = i * age_grp_size
-            # if i == num_age_grp - 1:
-            #     end_idx = self.total_subjects
-            # else:
             end_idx = (i + 1) * age_grp_size
             index_map_grp = index_map[start_idx:end_idx]
             len_map_grp = len_map[start_idx:end_idx]
-            if self.epoch_accum % 4 == 1 or self.epoch_accum % 4 == 2:
-                # Sort by length ascending
-                index_map_grp_sorted = [pair[0] for pair in sorted(zip(index_map_grp, len_map_grp), key=lambda x: x[1])]
-                
-            elif self.epoch_accum % 4 == 0 or self.epoch_accum % 4 == 3:
-                # Sort by length descending
-                index_map_grp_sorted = [pair[0] for pair in sorted(zip(index_map_grp, len_map_grp), key=lambda x: x[1], reverse=True)]
+            
+            # Sort by length: ascending for epochs 1,2; descending for 0,3
+            reverse = (self.epoch_accum % 4 == 0 or self.epoch_accum % 4 == 3)
+            index_map_grp_sorted = [pair[0] for pair in sorted(
+                zip(index_map_grp, len_map_grp), 
+                key=lambda x: x[1], 
+                reverse=reverse
+            )]
             
             # Group by 4 subjects
             len_sub4 = len(index_map_grp_sorted) // 4
-            sub4 = [index_map_grp_sorted[4*k:4*(k+1)] for k in range(len_sub4)] 
+            sub4 = [index_map_grp_sorted[4*k:4*(k+1)] for k in range(len_sub4)]
             age_groups.append(sub4)
             residuals.extend(index_map_grp_sorted[4*len_sub4:])
-
+            
             if i == num_age_grp - 1 and end_idx < self.total_subjects:
                 residuals.extend(index_map[end_idx:])
-
-
         
+        # Interleave groups and add residuals
         final_index_map = []
-        for items in zip(*age_groups):            
-            flattend = [item for sublist in items for item in sublist]            
-            final_index_map.extend(flattend)          
-        
-        # if not self.pretrain_macro:
+        for items in zip(*age_groups):
+            flattened = [item for sublist in items for item in sublist]
+            final_index_map.extend(flattened)
         final_index_map.extend(residuals)
-        assert len(final_index_map) == self.total_subjects, f"The length of final_index_map does not match total_subjects, {len(final_index_map)} vs {self.total_subjects}"
-
-        # if self.total_subjects % num_age_grp != 0:            
-        #     final_index_map.extend(age_groups[-1][-(self.total_subjects % num_age_grp):])
-        # assert len(final_index_map) == self.total_subjects, f"The length of final_index_map does not match total_subjects, {len(final_index_map)} vs {self.total_subjects}"
-
+        
+        assert len(final_index_map) == self.total_subjects, \
+            f"Index map length mismatch: {len(final_index_map)} vs {self.total_subjects}"
+        
         self.index_map = final_index_map
         self.total_subjects = len(self.index_map)
         
@@ -571,36 +534,69 @@ class Seq_Dataset(Pretrain_Dataset):
         return self.total_subjects
         
     def get_demographics(self):
+        """Load demographic data for all datasets."""
         self.demographics = dict()
+        
+        dataset_map = {
+            'phy-tr': 'phy_demographics.pkl',
+            'phy-te': 'phy_demographics.pkl',
+            'mros1': 'mros1_demographics.pkl',
+            'mros1-val': 'mros1_demographics.pkl',
+            'mros1-te': 'mros1_demographics.pkl',
+            'mros2': 'mros2_demographics.pkl',
+            'mros2-val': 'mros2_demographics.pkl',
+            'mros2-te': 'mros2_demographics.pkl',
+            'mesa': 'mesa_demographics.pkl',
+            'mesa-val': 'mesa_demographics.pkl',
+            'mesa-te': 'mesa_demographics.pkl',
+        }
+        
+        # Datasets to skip
+        skip_datasets = {'isruc', 'cfs', 'sof'}
+        
         dataset_list = list(set([d[0] for d in self.data_list]))
         for dataset in tqdm(dataset_list):
-            if 'isruc' in dataset or 'cfs' in dataset or 'sof' in dataset:
-                # Skip isrucs demographics for now
+            if any(s in dataset for s in skip_datasets):
                 continue
-            elif dataset in ['phy-tr','phy-te']:
-                demo_path = os.path.join(self.data_root, 'demographics', 'phy_demographics.pkl')
-            elif dataset in ['mros1','mros1-val','mros1-te']:
-                demo_path = os.path.join(self.data_root, 'demographics', 'mros1_demographics.pkl')
-            elif dataset in ['mros2','mros2-val','mros2-te']:
-                demo_path = os.path.join(self.data_root, 'demographics', 'mros2_demographics.pkl')
-            elif dataset in ['mesa','mesa-val','mesa-te']:
-                demo_path = os.path.join(self.data_root, 'demographics', 'mesa_demographics.pkl')
-            else:
-                demo_path = os.path.join(self.data_root, 'demographics', f'{dataset}_demographics.pkl')
+            
+            # Get demographics file path
+            demo_file = dataset_map.get(dataset, f'{dataset}_demographics.pkl')
+            demo_path = os.path.join(self.data_root, 'demographics', demo_file)
+            
+            if not os.path.exists(demo_path):
+                print(f"Warning: Demographics file not found: {demo_path}")
+                continue
             
             with open(demo_path, 'rb') as f:
                 demo_data = pickle.load(f)
+            
+            # Map dataset-specific IDs to standardized format
+            pid_prefix_map = {
+                'shhs1': 'shhs1',
+                'shhs2': 'shhs2',
+                'mros1': 'mros-visit1',
+                'mros1-val': 'mros-visit1',
+                'mros1-te': 'mros-visit1',
+                'mros2': 'mros-visit2',
+                'mros2-val': 'mros-visit2',
+                'mros2-te': 'mros-visit2',
+                'mesa': 'mesa-sleep',
+                'mesa-val': 'mesa-sleep',
+                'mesa-te': 'mesa-sleep',
+            }
+            
             for pid, demo in demo_data.items():
-                if dataset == 'shhs1' or dataset == 'shhs2':
-                    pid = f'{dataset}-{pid}'
-                elif dataset in ['mros1','mros1-val','mros1-te']:
-                    pid = f'mros-visit1-{pid.lower()}'
-                elif dataset in ['mros2','mros2-val','mros2-te']:
-                    pid = f'mros-visit2-{pid.lower()}'
-                elif dataset in ['mesa','mesa-val','mesa-te']: 
-                    pid = f"mesa-sleep-{pid:04d}"
-                elif dataset == 'cfs':
-                    pid = f'{dataset}-visit5-{pid}'
+                if dataset in pid_prefix_map:
+                    prefix = pid_prefix_map[dataset]
+                    if dataset in ['mros1', 'mros1-val', 'mros1-te', 'mros2', 'mros2-val', 'mros2-te']:
+                        pid = f'{prefix}-{pid.lower()}'
+                    elif dataset in ['mesa', 'mesa-val', 'mesa-te']:
+                        pid = f'{prefix}-{pid:04d}'
+                    elif dataset == 'cfs':
+                        pid = f'{dataset}-visit5-{pid}'
+                    else:
+                        pid = f'{dataset}-{pid}'
+                
                 self.demographics[f'{dataset}/{pid}'] = demo 
         
     def get_labels(self):        
@@ -642,18 +638,10 @@ class Seq_Dataset(Pretrain_Dataset):
             # 만약 censdate도 NaN이라서 여전히 결측치라면 1e6으로 최종 처리
             df_filtered[event_time_cols] = df_filtered[event_time_cols].fillna(365*6)
             
-            # df_filtered[is_event_cols] = np.minimum(df_filtered[is_event_cols], 1)
+            df_filtered[is_event_cols] = np.minimum(df_filtered[is_event_cols], 1)
 
-            study_ids = set(df_filtered.index)
+            study_ids = set(df_filtered.index)            
             
-            # labels_dict = {}
-            # for study_id in study_ids:
-            #     is_event_row = list(df_filtered.loc[study_id][is_event_cols])
-            #     event_time_row = list(df_filtered.loc[study_id][event_time_cols])
-            #     labels_dict[str(study_id)] = {
-            #         "is_event": is_event_row,
-            #         "event_time": event_time_row
-            #     }
 
             labels_dict = {}
             for study_id in study_ids:
@@ -669,43 +657,7 @@ class Seq_Dataset(Pretrain_Dataset):
                 labels_dict[str(study_id)] = {
                     "is_event": is_event_row,
                     "event_time": event_time_row
-                }
-            # # Disease prediction
-            # events_csv = 'datasets/#_SHHS/datasets/shhs-cvd-summary-dataset-0.20.0.csv'
-            # event_df = pd.read_csv(events_csv) # []'nsrrid', 'event', 'stk_type', 'fstk_type', 'event_dt', 'pptidr', 'visitnumber', 'gender', 'race', 'age_s1']
-            
-            # is_event_cols = ['angina','cvd_death','chf','chd_death','mi','stroke']
-            # event_time_cols = ['ang_date','cvd_dthdt','chf_date','chd_dthdt','mi_date','stk_date']
-            
-            # # 1. 데이터 병합 (결측치 처리는 뒤에서 정밀하게 수행하기 위해 원본을 먼저 활용)
-            # df_filtered = pd.concat([
-            #     event_df[['nsrrid']], 
-            #     event_df[is_event_cols], 
-            #     event_df[event_time_cols]
-            # ], axis=1).set_index('nsrrid')
-
-            # # 2. 정합성 검사 및 보정
-            # # zip을 사용하여 이벤트 열과 날짜 열을 1:1로 매칭하여 처리합니다.
-            # for event_col, time_col in zip(is_event_cols, event_time_cols):
-            #     # 조건: 이벤트가 1 이상인데 날짜가 NaN인 경우를 찾아 이벤트를 0으로 변경
-            #     invalid_mask = (df_filtered[event_col] >= 1) & (df_filtered[time_col].isna() | df_filtered[time_col] == 0)
-            #     df_filtered.loc[invalid_mask, event_col] = 0
-
-            # # 3. 최종 결측치 처리
-            # # 보정 후, 이벤트 열은 0으로, 날짜 열은 요청하신 대로 1e6(매우 큰 값)으로 채웁니다.
-            # df_filtered[is_event_cols] = df_filtered[is_event_cols].fillna(0)
-            # df_filtered[event_time_cols] = df_filtered[event_time_cols].fillna(1e6)
-
-            # study_ids = set(df_filtered.index)
-            
-            # labels_dict = {}
-            # for study_id in study_ids:
-            #     is_event_row = list(df_filtered.loc[study_id][is_event_cols])
-            #     event_time_row = list(df_filtered.loc[study_id][event_time_cols])
-            #     labels_dict[str(study_id)] = {
-            #         "is_event": is_event_row,
-            #         "event_time": event_time_row
-            #     }
+                }            
         
         for sub_info in tqdm(self.index_map):            
 
@@ -733,170 +685,192 @@ class Seq_Dataset(Pretrain_Dataset):
         
         
     def get_all_labels(self):
-        return self.all_labels        
-
-
-    def __getitem__(self, idx, modalities_override=None):        
-        # Return frames, label, (subject_name, epoch)
+        return self.all_labels
+    
+    def _process_signal(self, signal_epochs, sig_len_epoch, dataset, m, chn):
+        """Convert raw signal to target tensor with appropriate normalization."""
+        signals_reshape = np.reshape(signal_epochs, (-1, 1))
+        Hz = sig_len_epoch // 30
         
-        dataset, subject_name = self.index_map[idx]    
-
-        inputs = dict()
-        demo = dict()
-        modalities_to_use = modalities_override if modalities_override is not None else self.modalities
+        if m == 'SaO2':
+            resampled = signals_reshape
+            target_signal = torch.tensor(resampled, dtype=torch.float32)
+            if Hz != TARGET_RESAMPLE:
+                target_signal = target_signal.repeat_interleave(TARGET_RESAMPLE, dim=0)
+            target_signal = (torch.clamp(target_signal, 0.7, 1.0) - 0.7) / 0.3
+        else:
+            std = self.stats[f'{dataset}/{m}/{chn}']['std']
+            signals_reshape = signals_reshape * 1 / std
+            if Hz != TARGET_RESAMPLE:
+                resampled = librosa.resample(signals_reshape, orig_sr=sig_len_epoch//30, 
+                                            target_sr=TARGET_RESAMPLE, axis=0, res_type='soxr_qq')
+            else:
+                resampled = signals_reshape
+            target_signal = torch.tensor(resampled, dtype=torch.float32)
+        
+        return target_signal
+    
+    def _shift_signals(self, signals, shift_epochs, shift_fwd):
+        """Shift signals by specified number of epochs."""
+        if shift_epochs == 0:
+            return signals
+        if shift_fwd:
+            return np.concatenate([signals[shift_epochs:], signals[-shift_epochs:]])
+        return np.concatenate([signals[:shift_epochs], signals[:-shift_epochs]])
+    
+    def _pad_signals(self, signals, sub_epochs):
+        """Pad signals to max_num_epochs."""
+        if sub_epochs >= self.max_num_epochs:
+            return signals[:self.max_num_epochs]
+        pad_len = self.max_num_epochs - sub_epochs
+        padding = np.zeros_like(signals[-1:]).repeat(pad_len, axis=0)
+        return np.concatenate([signals, padding], axis=0)
+    
+    def _build_demo_dict(self, dataset, subject_name):
+        """Build demographic dictionary for a subject."""
+        demo = {}
+        demo_key = f'{dataset}/{subject_name}'
         
         if self.pretrain_macro:
-            age = self.demographics[f'{dataset}/{subject_name}']['Age']
-            sex = self.demographics[f'{dataset}/{subject_name}']['Sex']            
-            bmi = self.demographics[f'{dataset}/{subject_name}']['BMI']
-            
+            age = self.demographics[demo_key]['Age']
+            sex = self.demographics[demo_key]['Sex']
+            bmi = self.demographics[demo_key]['BMI']
             demo['age'] = float(age)
             demo['sex'] = sex
             demo['bmi'] = float(bmi)
+        else:
+            # Finetuning: include optional demographics
+            demo_values = self.demographics.get(demo_key, {})
+            age = demo_values.get('Age', -1)
+            sex = demo_values.get('Sex', -1)
+            bmi = demo_values.get('BMI', -1)
+            ahi = demo_values.get('AHI', -1)
+            
+            # Convert to float and handle NaN
+            demo['age'] = float(age) if age is not None and not (isinstance(age, float) and math.isnan(age)) else -1.0
+            demo['sex'] = sex
+            demo['bmi'] = float(bmi) if bmi is not None and not (isinstance(bmi, float) and math.isnan(bmi)) else -1.0
+            demo['ahi'] = float(ahi) if ahi is not None and not (isinstance(ahi, float) and math.isnan(ahi)) else -1.0
+        
+        return demo
+    
+    def _get_signal_for_modality(self, dataset, subject_name, m):
+        """Get signal data for a specific modality."""
+        chns = self.chn_grp_map[f'{dataset}/{m}']
+        if self.mode == 'train':
+            chn = random.choice(chns)
+        else:
+            chn = next((c for c in chns if c in CHNGRP_PICK[m]), chns[0])
+        
+        signals = self.data_dict[f'{dataset}/{m}/{chn}']
+        sig_info = self.sig_info_dict[f'{dataset}/{m}/{chn}']
+        sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
+        sub_epochs = sub_end - sub_start
+        signals = signals[sub_start:sub_end]
+        sig_len_epoch = signals.shape[1]
+        
+        return signals, chn, sig_len_epoch, sub_epochs
 
+
+    def __getitem__(self, idx, modalities_override=None):
+        """Get a full-night sequence of signals with optional dual views."""
+        dataset, subject_name = self.index_map[idx]
+        modalities_to_use = modalities_override or self.modalities
+        
+        # Build demographic dictionary
+        demo = self._build_demo_dict(dataset, subject_name)
+        
+        # Initialize label and mask
+        label = None
         if not self.pretrain_macro:
             label = self.all_labels[idx]
-            demo_key = f'{dataset}/{subject_name}'
-            age, bmi, ahi, sex = None, None, None, None
-            if demo_key in self.demographics:
-                demo_values = self.demographics[demo_key]
-                age = demo_values.get('Age', None)
-                sex = demo_values.get('Sex', None)
-                bmi = demo_values.get('BMI', None)
-                ahi = demo_values.get('AHI', None)
-            
-            if age is None or math.isnan(age):
-                age = -1
-            if bmi is None or math.isnan(bmi):
-                bmi = -1
-            if ahi is None or math.isnan(ahi):
-                ahi = -1
-            if sex is None:
-                sex = -1
-            
-            demo['age'] = float(age)
-            demo['sex'] = sex
-            demo['bmi'] = float(bmi)
-            demo['ahi'] = float(ahi)
-                
-            if self.ft_task == 'diagnosis':
-                event_time = label["event_time"]
-                is_event = label["is_event"]
-                event_time = torch.tensor(event_time, dtype=torch.float32)
-                is_event = torch.tensor(is_event)
-
-        if self.dual_views:
-            shift_epochs_1 = np.random.randint(0, 60)
-            shift_fwd_1 = np.random.rand() > 0.5
-            shift_epochs_2 = np.random.randint(0, 60)
-            shift_fwd_2 = np.random.rand() > 0.5
-            
-            zero_modalities = np.random.choice(len(modalities_to_use), 6, replace=False)
-            k1 = np.random.randint(6)
-            # k2 = np.random.randint(3)
-            zero_modalities_1 = zero_modalities[:k1]            
-            zero_modalities_2 = zero_modalities[k1:]
-
-            inputs_view1 = {}
-            inputs_view2 = {}
-
-        def shift_signals(signals, shift_epochs, shift_fwd):
-            if shift_epochs == 0:
-                return signals
-            if shift_fwd:
-                return np.concatenate([signals[shift_epochs:], signals[-shift_epochs:]])
-            return np.concatenate([signals[:shift_epochs], signals[:-shift_epochs]])
-
-        def pad_signals(signals, sub_epochs):
-            if sub_epochs >= self.max_num_epochs:
-                return signals[:self.max_num_epochs]
-            pad_len = self.max_num_epochs - sub_epochs
-            padding = np.zeros_like(signals[-1:]).repeat(pad_len, axis=0)
-            return np.concatenate([signals, padding], axis=0)
         
-        for i, m in enumerate(modalities_to_use):                        
-            
-            chns = self.chn_grp_map[f'{dataset}/{m}']            
-            if self.mode == 'train':            
-                chn = random.choice(chns)
+        # Get signal info from first modality to create mask
+        m_first = modalities_to_use[0]
+        signals_first, _, sig_len_epoch_first, sub_epochs = self._get_signal_for_modality(dataset, subject_name, m_first)
+        
+        # Update label and create mask based on truncation/padding
+        if not self.pretrain_macro and self.ft_task in ['age', 'sex', 'ahi', 'sleep_staging']:
+            if sub_epochs >= self.max_num_epochs:
+                label = label[:self.max_num_epochs]
+                mask = torch.ones(self.max_num_epochs, dtype=torch.bool)
             else:
-                for chn_ in chns:                    
-                    if chn_ in CHNGRP_PICK[m]:
-                        chn = chn_
-                        break                
-            
-            ## READ MMAP DATA ##
-            signals = self.data_dict[f'{dataset}/{m}/{chn}']                
-            sig_info = self.sig_info_dict[f'{dataset}/{m}/{chn}']
-
-            sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
-            sub_epochs = sub_end - sub_start                
-            ## READ MMAP DATA ##            
-            
-            sig_len_epoch = signals.shape[1] # Assume signal shape (num_epochs, sig_len_epoch, 1)
-            Hz = sig_len_epoch // 30  # Assuming 30 seconds per epoch
-
-            signals = signals[sub_start:sub_end]            
-
-            if i == 0:
-                if sub_epochs >= self.max_num_epochs:
-                    if not self.pretrain_macro and self.ft_task in ['age','sex','ahi','sleep_staging']:
-                        label = label[:self.max_num_epochs]
-                    mask = torch.zeros(self.max_num_epochs, dtype=torch.bool)
-                    mask[:self.max_num_epochs] = True
-                else:
-                    if not self.pretrain_macro and self.ft_task in ['age','sex','ahi','sleep_staging']:
-                        padded_label = np.concatenate([label, label[-1:].repeat(self.max_num_epochs - sub_epochs, axis=0)], axis=0)
-                        label = padded_label
-                    mask = torch.zeros(self.max_num_epochs, dtype=torch.bool)
-                    mask[:sub_epochs] = True
-
-            def to_target(signal_epochs):
-                signals_reshape = np.reshape(signal_epochs, (-1,1))
-                if m == 'SaO2':
-                    resampled = signals_reshape
-                    target_signal = torch.tensor(resampled, dtype=torch.float32)
-                    if Hz != TARGET_RESAMPLE:
-                        target_signal = target_signal.repeat_interleave(TARGET_RESAMPLE, dim=0)
-                    target_signal = (torch.clamp(target_signal, 0.7, 1.0) - 0.7) / 0.3
-                else:
-                    std = self.stats[f'{dataset}/{m}/{chn}']['std']
-                    signals_reshape = signals_reshape * 1 / std
-                    if Hz != TARGET_RESAMPLE:
-                        resampled = librosa.resample(signals_reshape, orig_sr=sig_len_epoch//30, target_sr=TARGET_RESAMPLE, axis=0, res_type='soxr_qq')
-                    else:
-                        resampled = signals_reshape
-                    target_signal = torch.tensor(resampled, dtype=torch.float32)
-                return target_signal
-
-            if self.dual_views:
-                signals_v1 = shift_signals(signals, shift_epochs_1, shift_fwd_1)
-                signals_v2 = shift_signals(signals, shift_epochs_2, shift_fwd_2)
-
-                
-                signals_v1 = np.zeros_like(signals_v1) if i in zero_modalities_1 else signals_v1
-                signals_v2 = np.zeros_like(signals_v2) if i in zero_modalities_2 else signals_v2
-                
-                signals_v1 = pad_signals(signals_v1, sub_epochs)
-                signals_v2 = pad_signals(signals_v2, sub_epochs)
-                
-                inputs_view1[m] = to_target(signals_v1)
-                inputs_view2[m] = to_target(signals_v2)
+                label = np.concatenate([label, label[-1:].repeat(self.max_num_epochs - sub_epochs, axis=0)])
+                mask = torch.zeros(self.max_num_epochs, dtype=torch.bool)
+                mask[:sub_epochs] = True
+        else:
+            if sub_epochs >= self.max_num_epochs:
+                mask = torch.ones(self.max_num_epochs, dtype=torch.bool)
             else:
-                signals = pad_signals(signals, sub_epochs)
-                inputs[m] = to_target(signals)
-
+                mask = torch.zeros(self.max_num_epochs, dtype=torch.bool)
+                mask[:sub_epochs] = True
+        
+        # Process signals for dual or single views
         if self.dual_views:
+            inputs_view1, inputs_view2 = self._process_dual_views(dataset, subject_name, modalities_to_use, sub_epochs)
             inputs_out = (inputs_view1, inputs_view2)
         else:
-            inputs_out = inputs
-
+            inputs_out = self._process_single_view(dataset, subject_name, modalities_to_use, sub_epochs)
+        
+        # Return based on task type
         if self.pretrain_macro:
             return inputs_out, torch.tensor([], dtype=torch.long), mask, demo, subject_name
         elif self.ft_task == 'diagnosis':
+            is_event = torch.tensor(label["is_event"])
+            event_time = torch.tensor(label["event_time"], dtype=torch.float32)
             return inputs_out, is_event, event_time, mask, demo, subject_name
         else:
             return inputs_out, torch.tensor(label, dtype=torch.long), mask, demo, subject_name
+    
+    def _process_single_view(self, dataset, subject_name, modalities_to_use, sub_epochs):
+        """Process signals for single view."""
+        inputs = {}
+        for m in modalities_to_use:
+            signals, chn, sig_len_epoch, _ = self._get_signal_for_modality(dataset, subject_name, m)
+            signals = self._pad_signals(signals, sub_epochs)
+            inputs[m] = self._process_signal(signals, sig_len_epoch, dataset, m, chn)
+        return inputs
+    
+    def _process_dual_views(self, dataset, subject_name, modalities_to_use, sub_epochs):
+        """
+        Used for Macro-Encoder alternative training methods (SimCLR and DINO)
+        Process signals for dual views with random augmentation.
+        """
+        # Generate random shift parameters for two views
+        shift_epochs_1 = np.random.randint(0, 60)
+        shift_fwd_1 = np.random.rand() > 0.5
+        shift_epochs_2 = np.random.randint(0, 60)
+        shift_fwd_2 = np.random.rand() > 0.5
+        
+        # Random modality dropout
+        zero_modalities = np.random.choice(len(modalities_to_use), 6, replace=False)
+        k1 = np.random.randint(6)
+        zero_modalities_1 = zero_modalities[:k1]
+        zero_modalities_2 = zero_modalities[k1:]
+        
+        inputs_view1, inputs_view2 = {}, {}
+        
+        for i, m in enumerate(modalities_to_use):
+            signals, chn, sig_len_epoch, _ = self._get_signal_for_modality(dataset, subject_name, m)
+            
+            # Create two shifted views
+            signals_v1 = self._shift_signals(signals, shift_epochs_1, shift_fwd_1)
+            signals_v2 = self._shift_signals(signals, shift_epochs_2, shift_fwd_2)
+            
+            # Apply random modality dropout
+            if i in zero_modalities_1:
+                signals_v1 = np.zeros_like(signals_v1)
+            if i in zero_modalities_2:
+                signals_v2 = np.zeros_like(signals_v2)
+            
+            # Pad and process
+            signals_v1 = self._pad_signals(signals_v1, sub_epochs)
+            signals_v2 = self._pad_signals(signals_v2, sub_epochs)
+            
+            inputs_view1[m] = self._process_signal(signals_v1, sig_len_epoch, dataset, m, chn)
+            inputs_view2[m] = self._process_signal(signals_v2, sig_len_epoch, dataset, m, chn)
+        
+        return inputs_view1, inputs_view2
         
             
         
