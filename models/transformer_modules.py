@@ -8,55 +8,13 @@ import torch
 import torch.nn as nn
 
 
-# from timm.data import IMAGENET_DEFAULT_MEAN, IMAGENET_DEFAULT_STD
-# from timm.models.helpers import load_pretrained
 from timm.models.layers import DropPath
-# from timm.models.resnet import resnet26d, resnet50d
-# from timm.models.registry import register_model
 
 from flash_attn import flash_attn_func
 from einops import rearrange, repeat
 import math
 
 import torch.nn.functional as F
-
-
-# class CMlp(nn.Module):
-#     # taken from https://github.com/rwightman/pytorch-image-models/blob/master/timm/models/vision_transformer.py
-#     def __init__(self, in_features, hidden_features=None, out_features=None, act_layer=nn.GELU, drop=0.3):
-#         super().__init__()
-#         out_features = out_features or in_features
-#         hidden_features = hidden_features or in_features
-#         self.fc1 = nn.Conv2d(in_features, hidden_features, 1)
-#         self.act = act_layer()
-#         self.fc2 = nn.Conv2d(hidden_features, out_features, 1)
-#         self.drop = nn.Dropout(drop)
-
-#     def forward(self, x):
-#         x = self.fc1(x)
-#         x = self.act(x)
-#         x = self.drop(x)
-#         x = self.fc2(x)
-#         x = self.drop(x)
-#         return x
-
-# class CMlp1d(nn.Module):    
-#     def __init__(self, in_features, hidden_features=None, out_features=None, act_layer=nn.GELU, drop=0.3):
-#         super().__init__()
-#         out_features = out_features or in_features
-#         hidden_features = hidden_features or in_features
-#         self.fc1 = nn.Conv1d(in_features, hidden_features, 1)
-#         self.act = act_layer()
-#         self.fc2 = nn.Conv1d(hidden_features, out_features, 1)
-#         self.drop = nn.Dropout(drop)
-
-#     def forward(self, x):
-#         x = self.fc1(x)
-#         x = self.act(x)
-#         x = self.drop(x)
-#         x = self.fc2(x)
-#         x = self.drop(x)
-#         return x
 
 class Mlp(nn.Module):
     def __init__(self, in_features, hidden_features=None, out_features=None, act_layer=nn.GELU, drop=0.1):
@@ -106,55 +64,6 @@ class GatedMLP(nn.Module):
         y = self.fc2(y)
         y = self.drop(y)
         return y
-
-# class CBlock(nn.Module):
-#     # taken from https://github.com/rwightman/pytorch-image-models/blob/master/timm/models/vision_transformer.py
-#     def __init__(self, dim, ksize=(5,5), mlp_ratio=4., drop=0., 
-#                  drop_path=0., act_layer=nn.GELU, norm_layer=nn.LayerNorm):
-#         super().__init__()
-#         self.norm1 = nn.LayerNorm(dim)
-#         self.conv1 = nn.Conv2d(dim, dim, 1)
-#         self.conv2 = nn.Conv2d(dim, dim, 1)
-#         self.attn = nn.Conv2d(dim, dim, ksize, padding=2, groups=dim)
-# #        self.attn = nn.Conv2d(dim, dim, 13, padding=6, groups=dim)
-#         # NOTE: drop path for stochastic depth, we shall see if this is better than dropout here
-#         self.drop_path = DropPath(drop_path) if drop_path > 0. else nn.Identity()
-#         self.norm2 = nn.LayerNorm(dim)
-#         mlp_hidden_dim = int(dim * mlp_ratio)
-#         self.mlp = CMlp(in_features=dim, hidden_features=mlp_hidden_dim, act_layer=act_layer, drop=drop)
-
-#     def forward(self, x, mask=None):
-#         if mask is not None:
-#             x = x + self.drop_path(self.conv2(self.attn(mask * self.conv1(self.norm1(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)))))
-#         else:
-#             x = x + self.drop_path(self.conv2(self.attn(self.conv1(self.norm1(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)))))
-#         x = x + self.drop_path(self.mlp(self.norm2(x.permute(0, 2, 3, 1)).permute(0, 3, 1, 2)))
-#         return x
-
-# class CBlock1d(nn.Module):
-#     # taken from https://github.com/rwightman/pytorch-image-models/blob/master/timm/models/vision_transformer.py
-#     def __init__(self, dim, mlp_ratio=4., drop=0.3,
-#                  drop_path=0.1, act_layer=nn.GELU, norm_layer=nn.LayerNorm):
-#         super().__init__()
-#         self.norm1 = nn.LayerNorm(dim)
-#         self.conv1 = nn.Conv1d(dim, dim, 1)
-#         self.conv2 = nn.Conv1d(dim, dim, 1)
-#         self.attn = nn.Conv1d(dim, dim, 5, padding=2, groups=dim)
-# #        self.attn = nn.Conv2d(dim, dim, 13, padding=6, groups=dim)
-#         # NOTE: drop path for stochastic depth, we shall see if this is better than dropout here
-#         self.drop_path = DropPath(drop_path) if drop_path > 0. else nn.Identity()
-#         self.norm2 = nn.LayerNorm(dim)
-#         mlp_hidden_dim = int(dim * mlp_ratio)
-#         self.mlp = Mlp(in_features=dim, hidden_features=mlp_hidden_dim, act_layer=act_layer, drop=drop)
-
-#     def forward(self, x, mask=None):        
-#         # Input: (B, L, c)
-#         if mask is not None:
-#             x = x + self.drop_path(self.conv2(self.attn(mask * self.conv1(self.norm1(x).permute(0, 2, 1))))).permute(0,2,1)
-#         else:
-#             x = x + self.drop_path(self.conv2(self.attn(self.conv1(self.norm1(x).permute(0, 2, 1))))).permute(0,2,1)
-#         x = x + self.drop_path(self.mlp(self.norm2(x)))
-#         return x
 
 
 class Attention(nn.Module):
@@ -332,80 +241,7 @@ class BlockFlashAttn(nn.Module):
         x = x_ + self.drop_path(out)        
         x = x + self.drop_path(self.mlp(self.norm2(x)))        
         return x, None  # For consistency
-    
-# class BlockFlashAttnPad(nn.Module):
-
-#     def __init__(self, dim, num_heads, mlp_ratio=4., qkv_bias=False, qk_scale=None, drop=0.1, attn_drop=0.1,
-#                  drop_path=0.1, act_layer=nn.GELU, norm_layer=nn.LayerNorm):
-#         super().__init__()
-#         self.norm1_q = norm_layer(dim)
-#         self.norm1_kv = norm_layer(dim)
-#         # self.attn = Attention(
-#         #     dim, num_heads=num_heads, qkv_bias=qkv_bias, qk_scale=qk_scale, attn_drop=attn_drop, proj_drop=drop)
-#         self.q_proj = nn.Linear(dim, dim, bias=qkv_bias)
-#         self.k_proj = nn.Linear(dim, dim, bias=qkv_bias)
-#         self.v_proj = nn.Linear(dim, dim, bias=qkv_bias)
-#         self.attn_drop = attn_drop
-#         self.num_heads = num_heads
-
-#         # NOTE: drop path for stochastic depth, we shall see if this is better than dropout here
-#         self.drop_path = DropPath(drop_path) if drop_path > 0. else nn.Identity()
-#         self.norm2 = norm_layer(dim)
-#         mlp_hidden_dim = int(dim * mlp_ratio)
-#         self.mlp = GatedMLP(in_features=dim, hidden_features=mlp_hidden_dim, act_layer=act_layer, drop=drop)
-
-#     def forward(self, x, mask=None):
-#         dropout_p = self.attn_drop if self.training else 0.0        
-#         x_ = x
-        
-#         seq_lengths = mask.sum(-1).long()  # (B,)
-#         context = x
-#         # Project queries, keys, values
-#         q = self.q_proj(self.norm1_q(x))
-#         k = self.k_proj(self.norm1_kv(context))
-#         v = self.v_proj(self.norm1_kv(context))
-#         # Reshape for flash attention: (batch, seqlen, nheads, headdim)
-#         B, Lq, C = q.shape
-#         B, Lkv, C = k.shape
-#         q = q.reshape(B, Lq, self.num_heads, C // self.num_heads)
-#         k = k.reshape(B, Lkv, self.num_heads, C // self.num_heads)
-#         v = v.reshape(B, Lkv, self.num_heads, C // self.num_heads)
-#         if rope is not None:
-#             if len(rope.shape) == 3:
-#                 rope = rope.unsqueeze(1).to(dtype=q.dtype)  # (B, 1, seq_len, dim)
-#             q = rearrange(q, 'b l h d -> b h l d')
-#             q = rotate(q, rope)
-#             q = rearrange(q, 'b h l d -> b l h d')    
-                
-#             k = rearrange(k, 'b l h d -> b h l d')
-#             k = rotate(k, rope)
-#             k = rearrange(k, 'b h l d -> b l h d')
-        
-#         # Stack for flash_attn_func: (q, k, v)
-#         # flash_attn_func expects (q, k, v) separately
-#         # out = flash_attn_func(q, k, v, dropout_p=dropout_p, causal=False)
-        
-#         q_flat = q.reshape(-1, q.shape[-2], q.shape[-1])  # (B*L1, Lq, headdim)
-#         k_flat = k.reshape(-1, k.shape[-2], k.shape[-1])  # (B*L2, Lkv, headdim)
-#         v_flat = v.reshape(-1, v.shape[-2], v.shape[-1])
-#         cu_seqlens = torch.zeros(B + 1, dtype=torch.int32, device=x.device)
-#         cu_seqlens[1:] = torch.cumsum(seq_lengths, dim=0).int()
-#         # out: (batch_size, seqlen, nheads, headdim
-        
-#         out = flash_attn_varlen_func(
-#                             q_flat, k_flat, v_flat,
-#                             cu_seqlens_q=cu_seqlens,
-#                             cu_seqlens_k=cu_seqlens,
-#                             max_seqlen_q=1080, # The longest sequence in the batch
-#                             max_seqlen_k=1080,
-#                             causal=True
-#                         )
-        
-#         out = out.reshape(B, Lq, -1)
-#         x = x_ + self.drop_path(out)        
-#         x = x + self.drop_path(self.mlp(self.norm2(x)))        
-#         return x, None  # For consistency
-
+  
 class MoEBlockFlashAttn(nn.Module):
 
     def __init__(self, dim, num_heads, mlp_ratio=4., qkv_bias=False, qk_scale=None, drop=0.1, attn_drop=0.1,
@@ -586,30 +422,6 @@ class ConvNextBlock(nn.Module):
         # x = input + self.drop_path(x)
         return x
 
-# class PatchEmbed2(nn.Module):
-#     """ Image to Patch Embedding
-#     """
-#     def __init__(self, sig_len=3000, conv_patch_sizes=[5,2], in_chans=1, embed_dim=[64,128]):
-#         super().__init__()
-        
-#         # num_patches = sig_len // conv_patch_size
-#         self.sig_len = sig_len
-#         self.conv_patch_sizes = conv_patch_sizes
-#         # self.num_patches = num_patches
-#         self.conv1 = ConvNextBlock(in_chans, embed_dim[0], kernel_size=self.conv_patch_sizes[0], stride=self.conv_patch_sizes[0])
-#         self.conv2 = ConvNextBlock(embed_dim[0], embed_dim[1], kernel_size=self.conv_patch_sizes[1], stride=self.conv_patch_sizes[1])
-
-#     def forward(self, x):
-#         B, L, C = x.shape
-#         # FIXME look at relaxing size constraints
-#         assert L == self.sig_len, \
-#             f"Input Signal length ({L}) doesn't match model ({self.sig_len})."
-#         x = self.conv1(x.permute(0,2,1))  # (B, C, L)
-#         x = self.conv2(x)  # (B, C, L)
-#         x = x.permute(0,2,1)  # (B, L, C)
-
-#         return x
-
 class PatchUpsample(nn.Module):
     """ Image to Patch Embedding
     """
@@ -634,148 +446,6 @@ class PatchUpsample(nn.Module):
 
         return x
     
-# class PatchUpsample2(nn.Module):
-#     """ Image to Patch Embedding
-#     """
-#     def __init__(self, embed_dim=256, up_dim=128, upsample=2, norm_layer=nn.LayerNorm):
-#         super().__init__()
-
-#         self.upsample = upsample        
-#         self.up_dim = up_dim
-#         self.mlp = Mlp(in_features=embed_dim, hidden_features=up_dim * upsample, out_features=up_dim * upsample)        
-#         self.post_norm = norm_layer(up_dim)
-        
-#     def forward(self, x):
-#         """
-#         x1: (B, L, C)   From higher layer        
-#         """
-#         x = self.mlp(x)
-#         x = x.view(x.shape[0], x.shape[1] * self.upsample, -1)  # (B, L*upsample, C)
-#         x = self.post_norm(x)        
-
-#         return x
-
-# class PatchUpsample3(nn.Module):
-#     """ Image to Patch Embedding
-#     """
-#     def __init__(self, embed_dim=256, up_dim=128, upsample=2, norm_layer=nn.LayerNorm):
-#         super().__init__()
-
-#         self.upsample = upsample        
-#         self.up_dim = up_dim
-#         # self.proj = nn.Linear(embed_dim, up_dim * upsample)
-#         self.proj = nn.ConvTranspose1d(embed_dim, up_dim, kernel_size=upsample, stride=upsample)
-#         self.post_norm = norm_layer(up_dim)
-        
-#     def forward(self, x):
-#         """
-#         x1: (B, L, C)   From higher layer        
-#         """
-#         x = x.permute(0, 2, 1)  # (B, C, L)
-#         x = self.proj(x)
-#         x = x.permute(0, 2, 1)  # (B, L, C)
-#         x = self.post_norm(x)        
-
-#         return x
-    
-    
-# class PatchUpsampleConvNext(nn.Module):
-#     """
-#     Upsample patches from higher layer using ConvNext-style flow.
-#     Upsamples by 2x via repeat_interleave and fuses with lower layer patches
-#     using ConvNext-style MLP blocks (depthwise conv + pointwise conv pattern).
-    
-#     Args:
-#         embed_dim: Embedding dimension
-#         upsample: Upsample factor (default: 2)
-#         mlp_ratio: Hidden dimension ratio for MLP (default: 4)
-#         drop_path: Drop path rate (default: 0)
-#     """
-#     def __init__(self, embed_dim=256, upsample=2, mlp_ratio=4., drop_path=0.1):
-#         super().__init__()
-#         self.upsample = upsample
-#         self.embed_dim = embed_dim
-        
-#         # Normalization before fusion
-#         self.norm = nn.LayerNorm(embed_dim)
-        
-#         # ConvNext-style block: depthwise conv -> pointwise convs with GELU
-#         # Adapted for sequence format (B, L, C)
-#         # We'll use 1D convolutions treating the sequence as channels for a moment
-#         hidden_dim = int(embed_dim * mlp_ratio)
-        
-#         # Depthwise convolution (groupwise, one group per channel)
-#         self.dwconv = nn.Conv1d(embed_dim, embed_dim, kernel_size=7, padding=3, groups=embed_dim)
-        
-#         # Pointwise convolutions with expansion/contraction
-#         self.pwconv1 = nn.Linear(embed_dim, hidden_dim)
-#         self.act = nn.GELU()
-#         self.pwconv2 = nn.Linear(hidden_dim, embed_dim)
-        
-#         # Drop path for stochastic depth
-#         self.drop_path = DropPath(drop_path) if drop_path > 0. else nn.Identity()
-        
-#     def forward(self, x_high, x_low):
-#         """
-#         x_high: (B, L, C)      From higher (coarser) layer
-#         x_low:  (B, L*U, C)    From lower (finer) layer, where U is upsample factor
-        
-#         Returns:
-#             (B, L*U, C) Fused feature
-#         """
-#         # Upsample higher layer patches by repeating
-#         x_high_up = x_high.repeat_interleave(self.upsample, dim=1)  # (B, L*U, C)
-        
-#         # Concatenate upsampled high with low
-#         x = torch.cat([x_high_up, x_low], dim=-1)  # (B, L*U, 2C)
-        
-#         # Project concatenated features back to embed_dim using linear layer
-#         # (simple fusion, can be extended to use attention)
-#         x_fused = (x_high_up + x_low) / 2.0  # simple average for initial fusion
-        
-#         # Apply ConvNext-style block to the fused features
-#         # Residual connection
-#         shortcut = x_fused
-#         x_fused = self.norm(x_fused)  # (B, L*U, C)
-        
-#         # Rearrange for depthwise conv: (B, L*U, C) -> (B, C, L*U)
-#         x_fused = x_fused.permute(0, 2, 1)
-#         x_fused = self.dwconv(x_fused)  # Depthwise conv
-#         x_fused = x_fused.permute(0, 2, 1)  # (B, L*U, C)
-        
-#         # Pointwise MLPs
-#         x_fused = self.pwconv1(x_fused)
-#         x_fused = self.act(x_fused)
-#         x_fused = self.pwconv2(x_fused)
-        
-#         # Residual connection with drop path
-#         x_fused = shortcut + self.drop_path(x_fused)
-        
-#         return x_fused
-
-
-# class PatchMerge(nn.Module):
-#     """ Image to Patch Embedding
-#     """
-#     def __init__(self, embed_dim=256, downsample=4):
-#         super().__init__()
-
-#         self.downsample = downsample
-#         self.norm = nn.LayerNorm(embed_dim * self.downsample)
-#         self.merge = nn.Linear(embed_dim * self.downsample, embed_dim)
-        
-#     def forward(self, x):
-
-#         xs = []
-#         for i in range(self.downsample):
-#             xs.append(x[:,i::self.downsample])        
-
-#         x = torch.cat(xs, dim=-1)
-#         x = self.norm(x)
-#         x = self.merge(x)
-
-#         return x
-
 class PatchMergeConv(nn.Module):
     """ Image to Patch Embedding
     """
