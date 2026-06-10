@@ -1,7 +1,7 @@
 project_name: ConvMAE1d_PTseq
 experiment_name: PTseq_p50_6mod_9ds_kissFix
 data_root: datasets
-datasets: ['kiss','shhs1','mesa','mesa-val','mesa-te','mros1','mros1-val','mros1-te','phy-tr','phy-te'] #['shhs1','shhs2','kiss','kvss','mesa','mesa-val','mesa-te','mros1','mros1-val','mros1-te','mros2','mros2-val','mros2-te'] #'phy-te','mros1'] # 
+datasets: ['shhs1','shhs2','kiss','kvss','mesa','mesa-val','mesa-te','mros1','mros1-val','mros1-te','mros2','mros2-val','mros2-te'] #'phy-te','mros1'] # 
 config_save_path: experiments
 results_save_path: experiments
 ckpt_save_path: experiments

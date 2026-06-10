@@ -181,17 +181,32 @@ class ClassificationMultiConv1dMamba(nn.Module):
             setattr(self, _k, _v)
         
         # Build core modules
-        self.encoder = self._build_encoder(sig_len, patch_size, embed_dim, depth, specific_depth,
-                                           num_heads, mlp_ratio, norm_layer, num_experts, num_experts_per,
-                                           use_shared, use_moe, pos_enc)
+        self.encoder = MultiEncoderClassification(sig_len=sig_len, patch_size=patch_size,
+                                          embed_dim=embed_dim, depth=depth, num_heads=num_heads, specific_depth=specific_depth,
+                                          mlp_ratio=mlp_ratio, norm_layer=norm_layer,
+                                          modalities=self.modalities, num_experts=num_experts, num_experts_per=num_experts_per,
+                                          use_shared=use_shared, use_moe=use_moe, pos_enc=pos_enc)
 
         self.num_patches = self.encoder.num_patches
 
-        self.fuser = self._build_fuser(embed_dim, fusion_method, fusion_depth, fusion_heads,
-                                       mlp_ratio, norm_layer, pos_enc, use_shared)
+        self.fuser = FusionUpsampleBlock(dim_list=embed_dim[2:], 
+                                   fusion_method=fusion_method, 
+                                   fusion_depth=fusion_depth, 
+                                   fusion_heads=fusion_heads,
+                                   mlp_ratio=mlp_ratio, 
+                                   norm_layer=norm_layer, 
+                                   pos_enc=pos_enc, 
+                                   use_shared=use_shared, 
+                                   use_upsample=True, 
+                                   modalities=self.modalities)
 
         # ReVin (optional)
-        self._build_revin(use_revin)
+        self.use_revin = use_revin
+        if self.use_revin:
+            self.revin = nn.ModuleDict()
+            for m in self.modalities:
+                if m != 'SaO2':
+                    self.revin[m] = RevIN(num_features=1, affine=False)
 
         # Heads and sequence modules
         self._build_heads(embed_dim, num_classes, bidi, seq_dim, seq_depth, d_state, d_conv, expand,
@@ -204,14 +219,6 @@ class ClassificationMultiConv1dMamba(nn.Module):
             self.teacher_proj = None
             self.teacher_sequence_encoder = None
 
-    def init_teacher(self):
-        if self.pretrain and self.dino:
-            self.teacher_encoder = copy.deepcopy(self.encoder)
-            self.teacher_fuser = copy.deepcopy(self.fuser)
-            self.teacher_proj = copy.deepcopy(self.proj) if hasattr(self, 'proj') else None
-            self.teacher_sequence_encoder = copy.deepcopy(self.sequence_encoder) if hasattr(self, 'sequence_encoder') else None
-            self.teacher_contr_head = copy.deepcopy(self.contr_head)
-            self._freeze_teacher()
         
 
     def _init_weights(self, m):
@@ -225,36 +232,6 @@ class ClassificationMultiConv1dMamba(nn.Module):
             nn.init.constant_(m.weight, 1.0) 
 
     # --- Helper builders -------------------------------------------------
-    def _build_encoder(self, sig_len, patch_size, embed_dim, depth, specific_depth,
-                       num_heads, mlp_ratio, norm_layer, num_experts, num_experts_per,
-                       use_shared, use_moe, pos_enc):
-        return MultiEncoderClassification(sig_len=sig_len, patch_size=patch_size,
-                                          embed_dim=embed_dim, depth=depth, num_heads=num_heads, specific_depth=specific_depth,
-                                          mlp_ratio=mlp_ratio, norm_layer=norm_layer,
-                                          modalities=self.modalities, num_experts=num_experts, num_experts_per=num_experts_per,
-                                          use_shared=use_shared, use_moe=use_moe, pos_enc=pos_enc)
-
-    def _build_fuser(self, embed_dim, fusion_method, fusion_depth, fusion_heads,
-                     mlp_ratio, norm_layer, pos_enc, use_shared):
-        return FusionUpsampleBlock(dim_list=embed_dim[2:], 
-                                   fusion_method=fusion_method, 
-                                   fusion_depth=fusion_depth, 
-                                   fusion_heads=fusion_heads,
-                                   mlp_ratio=mlp_ratio, 
-                                   norm_layer=norm_layer, 
-                                   pos_enc=pos_enc, 
-                                   use_shared=use_shared, 
-                                   use_upsample=True, 
-                                   modalities=self.modalities)
-
-    def _build_revin(self, use_revin):
-        self.use_revin = use_revin
-        if self.use_revin:
-            self.revin = nn.ModuleDict()
-            for m in self.modalities:
-                if m != 'SaO2':
-                    self.revin[m] = RevIN(num_features=1, affine=False)
-
     def _build_heads(self, embed_dim, num_classes, bidi, seq_dim, seq_depth, d_state, d_conv, expand,
                      use_micro, use_lstm, use_transformer, norm_layer=nn.LayerNorm):
         # micro head
@@ -282,10 +259,10 @@ class ClassificationMultiConv1dMamba(nn.Module):
             self.koleo_weight = 0.01
             self.tau = 0.1
             self.upsilon = 0.5
-            if self.dino:
-                self.teacher_contr_head = None
-                self.register_buffer('dino_center_f', torch.zeros(1, seq_dim))
-                self.register_buffer('dino_center_r', torch.zeros(1, seq_dim))
+            # if self.dino:
+            #     self.teacher_contr_head = None
+            #     self.register_buffer('dino_center_f', torch.zeros(1, seq_dim))
+                # self.register_buffer('dino_center_r', torch.zeros(1, seq_dim))
         else:
             if use_lstm:
                 if self.ft_task == 'diagnosis':
@@ -325,13 +302,11 @@ class ClassificationMultiConv1dMamba(nn.Module):
         
         latents_fused, upsampled = self.fuser(latents_shared, latents_specific)
 
-        latents_micro = torch.stack(latents_fused, dim=0) # (M, N, L, D)
-        latents_micro = rearrange(latents_micro, 'm n l d -> n l (m d)')        
-        
-        latents = latents_micro
+        latents = torch.stack(latents_fused, dim=0) # (M, N, L, D)
+        latents = rearrange(latents, 'm n l d -> n l (m d)')        
 
-        # latents_micro = torch.stack(upsampled, dim=0) # (M, N, L, D)
-        # latents_micro = rearrange(latents_micro, 'm n l d -> n l (m d)')
+        latents_micro = torch.stack(upsampled, dim=0) # (M, N, L, D)
+        latents_micro = rearrange(latents_micro, 'm n l d -> n l (m d)')
         
         if not self.pretrain:
             latents_micro = latents_micro.mean(1)
@@ -372,11 +347,11 @@ class ClassificationMultiConv1dMamba(nn.Module):
         if self.pretrain:        
             if self.bidi:
                 xf, xr = x_macro                
-                loss_fwd = self.forward_loss(xf, demo, mask)
-                loss_bwd = self.forward_loss(xr, demo, mask)
+                loss_fwd = self.dgcl_loss(xf, demo, mask)
+                loss_bwd = self.dgcl_loss(xr, demo, mask)
                 loss = (loss_fwd + loss_bwd) / 2            
             else:                
-                loss = self.forward_loss(x_macro, demo, mask)
+                loss = self.dgcl_loss(x_macro, demo, mask)
             return loss
         
         # Inference / Finetuning
@@ -441,9 +416,9 @@ class ClassificationMultiConv1dMamba(nn.Module):
         #     x = rearrange(x, 'n1 n2 d -> n1 d n2')
         #     return x
 
-    def forward_loss(self, xf, demo, mask):
+    def dgcl_loss(self, xf, demo, mask):
         """
-        Calculate contrastive loss based on the difference of age.
+        Calculate DGCL loss based on the difference of age.
         When the corresponding ages between two sequences are distant, the representation should be distant
         In constrast, if ages are close, the representation should be similar.
         """
@@ -451,47 +426,43 @@ class ClassificationMultiConv1dMamba(nn.Module):
         N, L, D = xf.shape
         num_cycle = L // self.cycle_len
         
-        age = demo['age'] # mean 56.071731 std 16.131597  25% 45.0  50% 58.0 75% 68.0 max  120.0
+        age = demo['age'] 
         sex = demo['sex'] 
-        bmi = demo['bmi'] # mean 27.095034 std  4.943150 25% 23.8 50% 26.456448 75%  29.70 max         50.800000               
+        bmi = demo['bmi']
 
-        # age = (torch.clamp(age, 19, 86) - 19) / (86 - 19)
         mu_age, std_age = 56.071731, 16.131597
         mu_bmi, std_bmi = 27.095034, 4.943150
-        age = (age - mu_age) / std_age
+        age = (age - mu_age) / std_age # Normalize
         
         age_t = age.unsqueeze(-1)
         age = age.unsqueeze(0)
-        # distance = torch.maximum((age - age_t).abs(), torch.tensor(1.0/std_age, device=age.device))
         distance_age = (age - age_t).abs()
         
-        # BMI adjustment
-        
-        bmi = (bmi - mu_bmi) / std_bmi
-        bmi_t = bmi.unsqueeze(-1)
-        bmi = bmi.unsqueeze(0)        
-        distance_bmi = (bmi - bmi_t).abs()        
-                
-        diff_sex_matrix = 1.0 - (sex.unsqueeze(0) == sex.unsqueeze(1)).float() # Same sex: 0, different sex: 1                   
-        
         distance = torch.zeros_like(distance_age)
+
         if 'age' in self.demo_keys:
             distance += distance_age
 
         if 'bmi' in self.demo_keys:
+            # BMI adjustment
+            bmi = (bmi - mu_bmi) / std_bmi
+            bmi_t = bmi.unsqueeze(-1)
+            bmi = bmi.unsqueeze(0)        
+            distance_bmi = (bmi - bmi_t).abs()
             distance += distance_bmi
         
         if 'age' in self.demo_keys and 'bmi' in self.demo_keys:
             distance = distance / 2
 
         if 'sex' in self.demo_keys:
+            diff_sex_matrix = 1.0 - (sex.unsqueeze(0) == sex.unsqueeze(1)).float() # Same sex: 0, different sex: 1                   
             distance += diff_sex_matrix
         
         
         distance += torch.eye(N, device=age.device) * 1e8
         
         mask_seg = mask.view(N, -1, self.cycle_len).any(-1)  # (N, num_seg)
-        distance = distance.unsqueeze(0).repeat(num_cycle,1,1)  # (num_cycle, N, N)
+        distance = distance.unsqueeze(0).repeat(num_cycle,1,1)  # (num_cycle, N, N) Same for all cycles
         mask1 = mask_seg.permute(1,0)  # (num_cycle, N)        
         label = F.softmax((- distance / self.upsilon), dim=-1) # (num_cycle, N, N)
         
@@ -499,39 +470,42 @@ class ClassificationMultiConv1dMamba(nn.Module):
             xf = xf.masked_fill(~mask.unsqueeze(-1), 0.0)                     
             
         min_length = mask.sum(dim=1).min()
-        num_seg = min_length // self.cycle_len
-
+        num_seg = min_length // self.cycle_len # number of cycles that can be fully formed for all sequences in the batch
 
         if self.use_transformer:
-            # min_length = num_seg * self.cycle_len
-            # xf = xf[:, :min_length, :]            
-            seq1 = xf.view(N, -1, self.cycle_len, D).mean(2)  # (N, num_seg, D)
-            seq1 = self.contr_head(seq1)
-            seq1 = F.normalize(seq1, p=2, dim=-1)  #
+            cycle_mode = 'mean'
         else:
-            # Last feature
-            if not min_length == L:
-                mask_len = mask.sum(dim=1)
-                seq1_last = xf[torch.arange(N, device=xf.device), mask_len - 1]
-                seq1_last = self.contr_head(seq1_last)
-                seq1_last = F.normalize(seq1_last, p=2, dim=-1)    
+            cycle_mode = 'last'
+        seq1 = self._get_cycle_values(xf, mask, mode=cycle_mode)  # (N, num_seg + 1, D)
 
-            if num_seg < 1:            
-                seq1 = seq1_last.unsqueeze(1)
-            else:
-                min_length = num_seg * self.cycle_len
+        # if self.use_transformer:           
+        #     seq1 = xf.view(N, -1, self.cycle_len, D).mean(2)  # (N, num_seg, D)
+        #     seq1 = self.contr_head(seq1)
+        #     seq1 = F.normalize(seq1, p=2, dim=-1)  #
+        # else:
+        #     # Last feature
+        #     if not min_length == L:
+        #         mask_len = mask.sum(dim=1)
+        #         seq1_last = xf[torch.arange(N, device=xf.device), mask_len - 1]
+        #         seq1_last = self.contr_head(seq1_last)
+        #         seq1_last = F.normalize(seq1_last, p=2, dim=-1)    
 
-                seq_trunc = xf[:, :min_length, :]
-                seq1 = seq_trunc[:,(self.cycle_len-1)::self.cycle_len]
-                B_temp, S_temp, D_temp = seq1.shape
-                seq1 = seq1.reshape(-1, D_temp)  # flatten batch and segments
-                seq1 = self.contr_head(seq1)
-                seq1 = seq1.reshape(B_temp, S_temp, -1)  # reshape back
-                seq1 = F.normalize(seq1, p=2, dim=-1)  # (N, num_seg, D)
+        #     if num_seg < 1:            
+        #         seq1 = seq1_last.unsqueeze(1)
+        #     else:
+        #         min_length = num_seg * self.cycle_len
+
+        #         seq_trunc = xf[:, :min_length, :]
+        #         seq1 = seq_trunc[:,(self.cycle_len-1)::self.cycle_len]
+        #         B_temp, S_temp, D_temp = seq1.shape
+        #         seq1 = seq1.reshape(-1, D_temp)  # flatten batch and segments
+        #         seq1 = self.contr_head(seq1)
+        #         seq1 = seq1.reshape(B_temp, S_temp, -1)  # reshape back
+        #         seq1 = F.normalize(seq1, p=2, dim=-1)  # (N, num_seg, D)
             
-                # Last feature
-                if not min_length == L:                
-                    seq1 = torch.cat([seq1, seq1_last.unsqueeze(1)], dim=1)  # (N, num_seg+1, D)
+        #         # Last feature
+        #         if not min_length == L:                
+        #             seq1 = torch.cat([seq1, seq1_last.unsqueeze(1)], dim=1)  # (N, num_seg+1, D)
         
         
         koleo_loss = 0.0
@@ -540,128 +514,65 @@ class ClassificationMultiConv1dMamba(nn.Module):
         
         koleo_loss = koleo_loss / seq1.shape[1]
         # Patient by patient similarity
-        seq1 = seq1.permute(1,0,2).contiguous()  # (num_seg, N, D)        
-        sims_pos = seq1 @ seq1.permute(0,2,1)  - torch.eye(N, device=age.device).unsqueeze(0) * 1e8 # (num_seg, N, N)                
-        sims = sims_pos / self.tau  # (num_seg, N, N)   
+        seq1 = seq1.permute(1,0,2).contiguous()  # (num_seg + 1, N, D)        
+        sims_pos = seq1 @ seq1.permute(0,2,1)  - torch.eye(N, device=age.device).unsqueeze(0) * 1e8 # (num_seg + 1, N, N)                
+        sims = sims_pos / self.tau  # (num_seg + 1, N, N)   
         # print("## Similarity", sims[0,0])     
         
         loss1, cnt = 0, 0
+        # For each segment, calculate the loss only among valid sequences 
+        # (with enough length) to avoid noise from padding
         for i in range(num_seg):            
+            # Skip any segments with too few valid sequences.
             if mask1[i].sum() <= 4:
                 continue            
             sims1 = sims[i][mask1[i]].masked_fill(~mask1[i], -1e8)
             label1 = label[i][mask1[i]].masked_fill(~mask1[i], 0.0)
             loss1 += nn.CrossEntropyLoss(reduction='mean')(sims1, label1)
             cnt += 1
-            
+        
+        # Additionally, calculate loss for the last segment.
+        # num_seg is the number of full segments.
         if not self.use_transformer and not min_length == L:
             loss1 += nn.CrossEntropyLoss(reduction='mean')(sims[-1], label[0])        
             cnt += 1
             
         loss1 = loss1 / cnt if cnt > 0 else loss1        
         loss1 = loss1 + self.koleo_weight * koleo_loss        
-        # print("## Loss1:", loss1.item(), " KoLeo:", koleo_loss.item())
          
         return loss1
     
-    def _forward_dino(self, sig, mask):
-        if self.simclr:
-            raise ValueError("DINO and SimCLR cannot be enabled at the same time.")
-        if self.teacher_encoder is None:
-            raise ValueError("DINO teacher modules are not initialized. Call init_teacher() after loading checkpoints.")
-        if mask is None:
-            raise ValueError("DINO pretraining requires a valid mask.")
-        if isinstance(sig, (tuple, list)):
-            if len(sig) != 2:
-                raise ValueError("DINO expects exactly two views in a list/tuple.")
-            sig1, sig2 = sig
-        elif isinstance(sig, dict) and 'view1' in sig and 'view2' in sig:
-            sig1, sig2 = sig['view1'], sig['view2']
-        else:
-            raise ValueError("DINO expects inputs as (view1, view2) or a dict with 'view1'/'view2'.")            
-
-        z1_f_s, z1_r_s = self._dino_representation(sig1, mask, use_teacher=False)
-        z2_f_s, z2_r_s = self._dino_representation(sig2, mask, use_teacher=False)
-        
-        z1_f_s = self.contr_head(z1_f_s)
-        z1_r_s = self.contr_head(z1_r_s)
-        z2_f_s = self.contr_head(z2_f_s)
-        z2_r_s = self.contr_head(z2_r_s)
-
-        with torch.no_grad():
-            z1_f_t, z1_r_t = self._dino_representation(sig1, mask, use_teacher=True)
-            z2_f_t, z2_r_t = self._dino_representation(sig2, mask, use_teacher=True)
-            z1_f_t = self.teacher_contr_head(z1_f_t)
-            z1_r_t = self.teacher_contr_head(z1_r_t)
-            z2_f_t = self.teacher_contr_head(z2_f_t)
-            z2_r_t = self.teacher_contr_head(z2_r_t)
-            self._update_dino_center(torch.cat([z1_f_t.mean(1), z2_f_t.mean(1)], dim=0), 
-                                        torch.cat([z1_r_t.mean(1), z2_r_t.mean(1)], dim=0))
-        
-        num_seg = z2_f_s.shape[1]
-        loss_fwd, loss_bwd = 0.0, 0.0
-        for s in range(num_seg):
-            loss_fwd += self.dino_loss(z1_f_s[:,s], z2_f_t[:,s], fwd=True)
-            loss_fwd += self.dino_loss(z2_f_s[:,s], z1_f_t[:,s], fwd=True)
-            loss_bwd += self.dino_loss(z1_r_s[:,s], z2_r_t[:,s], fwd=False)
-            loss_bwd += self.dino_loss(z2_r_s[:,s], z1_r_t[:,s], fwd=False)
-        loss = (loss_fwd + loss_bwd) / 2 / 2
-        
-        return loss
+    # def init_teacher(self):
+    #     raise RuntimeError("init_teacher was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use DINO.")
     
-    def _forward_simclr(self, sig, mask):
-        if mask is None:
-            raise ValueError("SimCLR pretraining requires a valid mask.")
-        if isinstance(sig, (tuple, list)):
-            if len(sig) != 2:
-                raise ValueError("SimCLR expects exactly two views in a list/tuple.")
-            sig1, sig2 = sig
-        elif isinstance(sig, dict) and 'view1' in sig and 'view2' in sig:
-            sig1, sig2 = sig['view1'], sig['view2']
-        else:
-            raise ValueError("SimCLR expects inputs as (view1, view2) or a dict with 'view1'/'view2'.")
 
-        if self.bidi:             
-            z1_f, z1_r = self._simclr_representation(sig1, mask)   
-            z2_f, z2_r = self._simclr_representation(sig2, mask)   
-            
-            z1_f = self.contr_head(z1_f)
-            z1_r = self.contr_head(z1_r)
-            z2_f = self.contr_head(z2_f)
-            z2_r = self.contr_head(z2_r)                
-            
-            num_seg = z1_f.shape[1]
-            loss_fwd, loss_bwd = 0.0, 0.0
-            for s in range(num_seg):
-                loss_fwd += self.simclr_loss(z1_f[:,s], z2_f[:,s])
-                loss_bwd += self.simclr_loss(z1_r[:,s], z2_r[:,s])                
-            loss = (loss_fwd + loss_bwd) / 2
-        else:
-            z1 = self._simclr_representation(sig1, mask)
-            z2 = self._simclr_representation(sig2, mask)
-            loss = self.simclr_loss(self.contr_head(z1), self.contr_head(z2))
-        
-        return loss
+    # def _forward_dino(self, sig, mask):
+    #     raise RuntimeError("_forward_dino was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use DINO.")
     
-    def _simclr_representation(self, sig, mask):
-        feats = self.forward_features(sig, mask=mask)
+    # def _forward_simclr(self, sig, mask):
+    #     raise RuntimeError("_forward_simclr was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use SimCLR.")
+    
+    # def _simclr_representation(self, sig, mask):
+    #     raise RuntimeError("_simclr_representation was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use SimCLR.")
         
-        x_macro, _ = feats
-        if self.bidi:
-            xf, xr = x_macro
-            xf = self._get_cycle_values(xf, mask)
-            xr = self._get_cycle_values(xr, mask)
-            return xf, xr
-        else:
-            return self._get_cycle_values(x_macro, mask)
-        
-    def _get_cycle_values(self, xf, mask):
+    def _get_cycle_values(self, xf, mask, mode='last'):
+        """
+        Get the last/mean features of each cycle.
+        "mode" is either 'last' or 'mean'. 'last' is used in the paper (Mamba), 
+        but 'mean' can be an alternative (Transformer)
+        """
         if mask is not None: 
             xf = xf.masked_fill(~mask.unsqueeze(-1), 0.0)                     
             
         min_length = mask.sum(dim=1).min()
         num_seg = min_length // self.cycle_len
         N, L, D = xf.shape
+
+        if mode == 'mean':
+            seq1 = xf.view(N, -1, self.cycle_len, D).mean(2)  # (N, num_seg, D)
+            seq1 = self.contr_head(seq1)
+            seq1 = F.normalize(seq1, p=2, dim=-1) 
+            return seq1
         
         # Last feature
         if not min_length == L:
@@ -688,109 +599,37 @@ class ClassificationMultiConv1dMamba(nn.Module):
                 seq1 = torch.cat([seq1, seq1_last.unsqueeze(1)], dim=1)  # (N, num_seg+1, D)
         return seq1
 
-    def _masked_mean(self, x, mask):
-        if mask is None:
-            return x.mean(1)
-        mask = mask.to(dtype=x.dtype)
-        denom = mask.sum(dim=1, keepdim=True).clamp(min=1.0)
-        return (x * mask.unsqueeze(-1)).sum(dim=1) / denom
+    # def _masked_mean(self, x, mask):
+    #     if mask is None:
+    #         return x.mean(1)
+    #     mask = mask.to(dtype=x.dtype)
+    #     denom = mask.sum(dim=1, keepdim=True).clamp(min=1.0)
+    #     return (x * mask.unsqueeze(-1)).sum(dim=1) / denom
 
-    def _dino_representation(self, sig, mask, use_teacher=False):
-        if use_teacher:
-            feats = self._forward_features_with_modules(sig, mask, self.teacher_encoder, self.teacher_fuser, self.teacher_proj, self.teacher_sequence_encoder)
-        else:
-            feats = self.forward_features(sig, mask=mask)
-            
-        x_macro, _ = feats
-        if self.bidi:
-            xf, xr = x_macro
-            xf = self._get_cycle_values(xf, mask)
-            xr = self._get_cycle_values(xr, mask)
-            return xf, xr
-        else:
-            return self._get_cycle_values(x_macro, mask)
+    # def _dino_representation(self, sig, mask, use_teacher=False):
+    #     raise RuntimeError("_dino_representation was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use DINO.")
 
 
-    def _forward_features_with_modules(self, inputs, mask, encoder, fuser, proj, sequence_encoder):
-        modalities_to_use = sorted(list(inputs.keys()))
+    # def _forward_features_with_modules(self, inputs, mask, encoder, fuser, proj, sequence_encoder):
+    #     raise RuntimeError("_forward_features_with_modules was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use DINO teacher forward.")
 
-        m = modalities_to_use[0]
-        N, L = mask.shape
+    # def dino_loss(self, student_out, teacher_out, fwd=False):
+    #     raise RuntimeError("dino_loss was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use DINO.")
 
-        if mask is not None:
-            nonmask_idx = torch.nonzero(mask.view(-1,)).squeeze(-1)
+    # @torch.no_grad()
+    # def _update_dino_center(self, teacher_out_f, teacher_out_r):
+    #     raise RuntimeError("_update_dino_center was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use DINO.")
 
-        latents_shared, latents_specific, _ = encoder(inputs, modalities_to_use)
-        latents_fused, _ = fuser(latents_shared, latents_specific)
+    # @torch.no_grad()
+    # def update_teacher(self, momentum=None):
+    #     raise RuntimeError("update_teacher was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use DINO.")
 
-        latents_micro = torch.stack(latents_fused, dim=0)
-        latents_micro = rearrange(latents_micro, 'm n l d -> n l (m d)')
-
-        if self.use_micro:
-            return None, latents_micro
-
-        latents = proj(latents_micro)
-        latents = latents.mean(1)        
+    # def _freeze_teacher(self):
+    #     raise RuntimeError("_freeze_teacher was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use DINO.")
 
 
-        dummy = torch.zeros((N * L, latents.shape[-1]), device=latents.device, dtype=latents.dtype)
-        dummy.scatter_(dim=0, index=nonmask_idx.unsqueeze(-1).repeat(1, latents.shape[-1]), src=latents)
-        latents = dummy
-        latents = rearrange(latents, '(n1 n2) d -> n1 n2 d', n1=N)
-        latents = sequence_encoder(latents, mask=mask)
-        return latents, latents_micro
-
-    def dino_loss(self, student_out, teacher_out, fwd=False):
-        student_out = student_out / (self.dino_student_temp + 1e-8)
-        center = self.dino_center_f if fwd else self.dino_center_r
-        teacher_out = F.softmax((teacher_out - center) / (self.dino_teacher_temp + 1e-8), dim=-1)
-        return torch.sum(-teacher_out * F.log_softmax(student_out, dim=-1), dim=-1).mean()
-
-    @torch.no_grad()
-    def _update_dino_center(self, teacher_out_f, teacher_out_r):
-        batch_center_f = teacher_out_f.mean(dim=0, keepdim=True)
-        batch_center_r = teacher_out_r.mean(dim=0, keepdim=True)
-        self.dino_center_f.mul_(self.dino_center_momentum).add_(batch_center_f * (1.0 - self.dino_center_momentum))
-        self.dino_center_r.mul_(self.dino_center_momentum).add_(batch_center_r * (1.0 - self.dino_center_momentum))
-
-    @torch.no_grad()
-    def update_teacher(self, momentum=None):
-        if not self.dino or self.teacher_encoder is None:
-            return
-        m = self.dino_momentum if momentum is None else momentum
-        pairs = [
-            (self.encoder, self.teacher_encoder),
-            (self.fuser, self.teacher_fuser),
-        ]
-        if self.teacher_proj is not None:
-            pairs.append((self.proj, self.teacher_proj))
-        if self.teacher_sequence_encoder is not None:
-            pairs.append((self.sequence_encoder, self.teacher_sequence_encoder))
-        pairs.append((self.contr_head, self.teacher_contr_head))
-
-        for student, teacher in pairs:
-            for param_s, param_t in zip(student.parameters(), teacher.parameters()):
-                param_t.data.mul_(m).add_(param_s.data * (1.0 - m))
-
-    def _freeze_teacher(self):
-        for module in [self.teacher_encoder, self.teacher_fuser, self.teacher_proj, self.teacher_sequence_encoder, self.teacher_contr_head]:
-            if module is None:
-                continue
-            for param in module.parameters():
-                param.requires_grad = False
-            module.eval()
-
-
-    def simclr_loss(self, z1, z2):
-        z1 = F.normalize(z1, p=2, dim=-1)
-        z2 = F.normalize(z2, p=2, dim=-1)
-        z = torch.cat([z1, z2], dim=0)
-        logits = torch.matmul(z, z.t()) / (self.simclr_temp + 1e-8)
-        logits = logits - torch.eye(logits.shape[0], device=logits.device, dtype=logits.dtype) * 1e9
-        batch_size = z1.shape[0]
-        targets = torch.arange(2 * batch_size, device=logits.device)
-        targets = (targets + batch_size) % (2 * batch_size)
-        return F.cross_entropy(logits, targets)
+    # def simclr_loss(self, z1, z2):
+    #     raise RuntimeError("simclr_loss was moved to PretrainingWrapper. Wrap the backbone with PretrainingWrapper to use SimCLR.")
 
 
     def koleo_loss(self, x, ys=None, eps=1e-8):

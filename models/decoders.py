@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from util.pos_embed import get_1d_sincos_pos_embed
+from models.utils import get_1d_sincos_pos_embed
 from models.transformer_modules import BlockFlashAttn, freq_pos_enc
 
 class Decoder(nn.Module):

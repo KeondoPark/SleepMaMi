@@ -1,18 +1,12 @@
 import pytorch_lightning as pl
 from pytorch_lightning.loggers import WandbLogger
 import torch
-import torch.nn as nn
-import logging
-import sys
-import time
-from tqdm import tqdm
 from torch.optim.lr_scheduler import _LRScheduler, CosineAnnealingLR
 import os
 from sklearn.metrics import classification_report
 import wandb
 from pytorch_lightning.callbacks import ModelCheckpoint, Callback
 import numpy as np
-import data.data_augments as data_augments
 import data.data_loader as data_loader
 import yaml
 import math
@@ -233,7 +227,16 @@ class ConvMAE1d_PretrainSeq(pl.LightningModule):
                                                         patch_size=self.patch_size,
                                                         num_classes=self.num_classes,
                                                         pretrain=True,
-                                                        **kwargs)        
+                                                        **kwargs)
+
+        # wrap backbone with pretraining wrapper when using SimCLR or DINO
+        if self.simclr or self.dino:
+            from models.macro_pretraining_abl import PretrainingWrapper
+            self.model = PretrainingWrapper(self.model, simclr=self.simclr, simclr_temp=cfg.get('simclr_temp', 0.1) if cfg is not None else 0.1,
+                                            dino=self.dino, dino_student_temp=cfg.get('dino_student_temp', 0.1) if cfg is not None else 0.1,
+                                            dino_teacher_temp=cfg.get('dino_teacher_temp', 0.04) if cfg is not None else 0.04,
+                                            dino_center_momentum=cfg.get('dino_center_momentum', 0.9) if cfg is not None else 0.9,
+                                            dino_momentum=cfg.get('dino_momentum', 0.996) if cfg is not None else 0.996)
 
     def train(self, mode: bool = True):
         """
@@ -574,137 +577,6 @@ def main():
             if hasattr(trainer.datamodule, 'train_loader') and hasattr(trainer.datamodule.train_loader.dataset, 'reshuffle_full_night_index'):
                 trainer.datamodule.train_loader.dataset.reshuffle_full_night_index()
                 print(f"Reshuffled full night index for epoch {trainer.current_epoch}")
-
-    class MemoryMonitorCallback(pl.Callback):
-        def __init__(self, log_every_n_steps=10, monitor_layers=None):
-            super().__init__()
-            self.log_every_n_steps = log_every_n_steps
-            self.monitor_layers = monitor_layers or {}
-            self.hooks = []
-            self.layer_memory_before = {}  # Store memory BEFORE each layer
-            self.layer_memory = {}
-            self.layer_memory_bwd = {}
-            self.layer_memory_after_fwd = {}
-            self.layer_memory_bwd_only = {}
-            self.layer_memory_before_bwd = {}
-            
-        def on_train_start(self, trainer, pl_module):
-            """Register hooks on specific layers"""
-            if torch.cuda.is_available():
-                torch.cuda.reset_peak_memory_stats()
-                
-            # Register hooks for layers we want to monitor
-            for layer_name, layer in self.monitor_layers.items():
-                # Register pre-hook (before forward)
-                pre_hook = layer.register_forward_pre_hook(
-                    self._make_pre_hook(layer_name)
-                )
-                self.hooks.append(pre_hook)
-                
-                # Register post-hook (after forward)
-                post_hook = layer.register_forward_hook(
-                    self._make_post_hook(layer_name)
-                )
-                self.hooks.append(post_hook)
-
-                # Register backward hook (after backward for this module)
-                bwd_pre_hook = layer.register_full_backward_pre_hook(
-                    self._make_backward_pre_hook(layer_name)
-                )
-                self.hooks.append(bwd_pre_hook)
-
-                bwd_hook = layer.register_full_backward_hook(
-                    self._make_backward_hook(layer_name)
-                )
-                self.hooks.append(bwd_hook)
-        
-        def _make_pre_hook(self, layer_name):
-            """Hook that runs BEFORE layer forward pass"""
-            def pre_hook(module, input):
-                if torch.cuda.is_available():
-                    torch.cuda.synchronize()
-                    self.layer_memory_before[layer_name] = torch.cuda.memory_allocated() / 1024**3
-            return pre_hook
-        
-        def _make_post_hook(self, layer_name):
-            """Hook that runs AFTER layer forward pass"""
-            def post_hook(module, input, output):
-                if torch.cuda.is_available():
-                    torch.cuda.synchronize()
-                    mem_after = torch.cuda.memory_allocated() / 1024**3
-                    mem_before = self.layer_memory_before.get(layer_name, 0)
-                    mem_used_by_layer = mem_after - mem_before
-                    
-                    # mem_after is total memory, mem_before is memory before this layer
-                    print(f"\n[{layer_name}] Memory Delta: {mem_used_by_layer:+.3f} GB")
-                    print(f"  Before: {mem_before:.3f} GB, After: {mem_after:.3f} GB (Total GPU)")
-                    self.layer_memory[layer_name] = mem_used_by_layer
-                    self.layer_memory_after_fwd[layer_name] = mem_after
-            return post_hook
-
-        def _make_backward_hook(self, layer_name):
-            """Hook that runs AFTER backward pass for the layer"""
-            def backward_hook(module, grad_input, grad_output):
-                if torch.cuda.is_available():
-                    torch.cuda.synchronize()
-                    mem_after = torch.cuda.memory_allocated() / 1024**3
-                    mem_before = self.layer_memory_before.get(layer_name, 0)
-                    mem_before_bwd = self.layer_memory_before_bwd.get(layer_name, mem_before)
-                    mem_used_bwd = mem_after - mem_before
-                    mem_used_bwd_only = mem_after - mem_before_bwd
-                    print(f"\n[{layer_name}] {mem_before:+.3f} GB, {mem_before_bwd:+.3f} GB, {mem_after:+.3f} GB")
-                    print(f"\n[{layer_name}] Memory Delta (FWD+BWD): {mem_used_bwd:+.3f} GB")
-                    print(f"[{layer_name}] Memory Delta (BWD-only): {mem_used_bwd_only:+.3f} GB")
-                    self.layer_memory_bwd[layer_name] = mem_used_bwd
-                    self.layer_memory_bwd_only[layer_name] = mem_used_bwd_only
-            return backward_hook
-
-        def _make_backward_pre_hook(self, layer_name):
-            """Hook that runs BEFORE backward pass for the layer"""
-            def backward_pre_hook(module, grad_output):
-                if torch.cuda.is_available():
-                    torch.cuda.synchronize()
-                    self.layer_memory_before_bwd[layer_name] = torch.cuda.memory_allocated() / 1024**3
-            return backward_pre_hook
-        
-        def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
-            if batch_idx % self.log_every_n_steps == 0 and torch.cuda.is_available():
-                mem_allocated = torch.cuda.memory_allocated() / 1024**3
-                mem_peak = torch.cuda.max_memory_allocated() / 1024**3
-                
-                # Get batch size from the batch (batch is a tuple: inputs, labels, mask, demo, pids)
-                # The inputs is a dict, get first modality to determine batch size
-                inputs = batch[0]
-                first_modality = list(inputs.keys())[0]
-                batch_size = inputs[first_modality].shape[0]
-                
-                # Use PyTorch Lightning's logging mechanism instead of direct wandb logging
-                if trainer.logger:
-                    pl_module.log("memory/allocated_gb", mem_allocated, on_step=True, on_epoch=False, sync_dist=True, batch_size=batch_size)
-                    pl_module.log("memory/peak_gb", mem_peak, on_step=True, on_epoch=False, sync_dist=True, batch_size=batch_size)
-                    if 'SeqEncoder' in self.layer_memory:
-                        pl_module.log("memory/SeqEncoder_fwd", self.layer_memory['SeqEncoder'], on_step=True, on_epoch=False, sync_dist=True, batch_size=batch_size)
-                    if 'SeqEncoder' in self.layer_memory_bwd:
-                        pl_module.log("memory/SeqEncoder_fwd_bwd", self.layer_memory_bwd['SeqEncoder'], on_step=True, on_epoch=False, sync_dist=True, batch_size=batch_size)
-                    if 'SeqEncoder' in self.layer_memory_bwd_only:
-                        pl_module.log("memory/SeqEncoder_bwd_only", self.layer_memory_bwd_only['SeqEncoder'], on_step=True, on_epoch=False, sync_dist=True, batch_size=batch_size)
-                
-                print(f"Step {batch_idx} - Memory: {mem_allocated:.3f} GB (Peak: {mem_peak:.3f} GB)")
-        
-        def on_train_end(self, trainer, pl_module):
-            """Remove all hooks"""
-            for hook in self.hooks:
-                hook.remove()
-
-    # Usage in main():
-    memory_callback = MemoryMonitorCallback(
-        log_every_n_steps=10,
-        monitor_layers={
-            'SeqEncoder': model.model.sequence_encoder,
-            'Encoder': model.model.encoder,
-            'Fuser': model.model.fuser,
-        }
-    )
 
 
     # if previous_run_id is not None, load the best model from the previous run
