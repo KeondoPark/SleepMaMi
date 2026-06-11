@@ -53,12 +53,12 @@ class MultiMaskedAutoencoderConv1d(nn.Module):
                     
         self.use_shared = use_shared
         self.use_moe = use_moe
-        self.contrastive_temp = 0.07
-                    
-        # contrastive loss hyperparameters (InfoNCE style)
-        # temperature for scaling similarities and weight to combine with ortho_loss
+        
         self.contrastive_training = contrastive_training
         self.koleo_training = koleo_training
+
+        # contrastive loss hyperparameters (InfoNCE style)
+        self.contrastive_temp = 0.07
         
         self.fusion = nn.ModuleDict()                
         self.decoders = nn.ModuleDict()
@@ -162,10 +162,6 @@ class MultiMaskedAutoencoderConv1d(nn.Module):
         preds = dict()
         latents_shared, latents_specific, gating_scores = self.encoder(inputs_, mask_dict, ids_keep_dict, modalities_to_use)
         
-        
-        ortho_loss = 0.0        
-        
-        
         latents_fused, upsampled = self.fuser(latents_shared, latents_specific)
         
         if self.mask_ratio == 0:
@@ -264,7 +260,7 @@ class MultiMaskedAutoencoderConv1d(nn.Module):
         
         aux_loss = self.load_balancing_loss(gating_scores)
         # return losses, aux_loss_lg, aux_loss_sm, preds, mask_dict, ids_keep_dict
-        return losses, aux_loss, ortho_loss, contrastive_loss, koleo_loss, preds, mask_dict, ids_keep_dict
+        return losses, aux_loss, contrastive_loss, koleo_loss, preds, mask_dict, ids_keep_dict
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):

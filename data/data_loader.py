@@ -122,6 +122,56 @@ class Pretrain_Dataset(Dataset):
         return self.total_num_epochs
     def __repr__(self):
         return "Video_Frames_Dataset : Total Subjects : {}, Total Epochs : {}".format(self.total_num_subjects, self.total_num_epochs)
+
+    def _get_channel(self, dataset, modality):
+        """Select a channel for a modality based on the current split."""
+        chns = self.chn_grp_map[f'{dataset}/{modality}']
+        if self.mode == 'train':
+            return random.choice(chns)
+        for chn in chns:
+            if chn in CHNGRP_PICK[modality]:
+                return chn
+        return chns[0]
+
+    def _load_signal_epoch(self, dataset, subject_name, modality, epoch, shift=0):
+        """Load and slice a single modality epoch from mmap storage."""
+        chn = self._get_channel(dataset, modality)
+        sig_info = self.sig_info_dict[f'{dataset}/{modality}/{chn}']
+        sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
+        signals = self.data_dict[f'{dataset}/{modality}/{chn}'][sub_start:sub_end]
+
+        sig_len_epoch = signals.shape[1]
+        hz = sig_len_epoch // 30
+        signals_reshape = np.reshape(signals, (-1, 1))
+
+        start = max(0, sig_len_epoch * epoch - shift * hz)
+        end = start + self.sig_len_target * hz
+        if signals_reshape.shape[0] < end:
+            end = signals_reshape.shape[0]
+            start = end - self.sig_len_target * hz
+
+        return chn, signals_reshape[start:end], sig_len_epoch, hz
+
+    def _signal_to_tensor(self, signal_epoch, sig_len_epoch, dataset, modality, chn):
+        """Convert a sliced epoch to a normalized tensor."""
+        hz = sig_len_epoch // 30
+        if modality == 'SaO2':
+            target_signal = torch.tensor(signal_epoch, dtype=torch.float32)
+            if hz != TARGET_RESAMPLE:
+                target_signal = target_signal.repeat_interleave(TARGET_RESAMPLE, dim=0)
+            return (torch.clamp(target_signal, 0.7, 1.0) - 0.7) / 0.3
+
+        std = self.stats[f'{dataset}/{modality}/{chn}']['std']
+        signal_epoch = signal_epoch * 1 / std
+        if hz != TARGET_RESAMPLE:
+            signal_epoch = librosa.resample(signal_epoch, orig_sr=sig_len_epoch // 30, target_sr=TARGET_RESAMPLE,
+                                            axis=0, res_type='soxr_qq')
+        return torch.tensor(signal_epoch, dtype=torch.float32)
+
+    def _build_modality_tensor(self, dataset, subject_name, epoch, modality, shift=0):
+        """Shared path for reading, slicing, and normalizing a modality."""
+        chn, signal_epoch, sig_len_epoch, _ = self._load_signal_epoch(dataset, subject_name, modality, epoch, shift=shift)
+        return self._signal_to_tensor(signal_epoch, sig_len_epoch, dataset, modality, chn)
     
     def create_index(self):
         '''
@@ -155,67 +205,15 @@ class Pretrain_Dataset(Dataset):
         
         shift_max = self.sig_len_target - 30
         if shift_max > 0:
-            shift = np.random.randint(0, shift_max) # (in seconds)
+            shift = np.random.randint(0, shift_max)  # (in seconds)
         elif shift_max == 0:
             shift = 0
         else:
-            shift = np.random.randint(shift_max, 0) # (in seconds)
+            shift = np.random.randint(shift_max, 0)  # (in seconds)
         
         # inputs["label"] = torch.tensor(label, dtype=torch.long)        
-        for i, m in enumerate(modalities_to_use):
-            
-            chn_grp_dir = os.path.join(self.data_root, DATASET_PATH[dataset], m)
-            if not os.path.exists(chn_grp_dir):
-                chn_grp_dir = os.path.join(self.data_root, DATASET_PATH[dataset], self.split, m)
-            chns = self.chn_grp_map[f'{dataset}/{m}']
-            
-            if self.mode == 'train':            
-                chn = random.choice(chns)
-            else:
-                for chn_ in chns:
-                    if chn_ in CHNGRP_PICK[m]:
-                        chn = chn_
-                        break
-                    
-            sig_info = self.sig_info_dict[f'{dataset}/{m}/{chn}']            
-            
-            ## READ MMAP DATA ##
-            sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
-            signals = self.data_dict[f'{dataset}/{m}/{chn}'][sub_start:sub_end]                        
-            
-            sig_len_epoch = signals.shape[1] # Assume signal shape (num_epochs, sig_len_epoch, 1)
-            Hz = sig_len_epoch // 30  # Assuming 30 seconds per epoch
-            signals_reshape = np.reshape(signals, (-1,1))     
-            start = max(0, sig_len_epoch * epoch - shift * Hz)
-            end = start + self.sig_len_target * Hz  
-
-            if signals_reshape.shape[0] < end:
-                end = signals_reshape.shape[0]  # Adjust end if it exceeds the length of the signal
-                start = end - self.sig_len_target * Hz  # Adjust start accordingly            
-            
-            signal_epoch = signals_reshape[start:end] 
-                
-            
-            if m == 'SaO2':                
-                resampled = signal_epoch
-                target_signal = torch.tensor(resampled, dtype=torch.float32)
-                if Hz != TARGET_RESAMPLE:
-                    target_signal = target_signal.repeat_interleave(TARGET_RESAMPLE, dim=0)
-                # target_signal = torch.clamp(target_signal, 0.0, 1.0)
-                target_signal = (torch.clamp(target_signal, 0.7, 1.0) - 0.7) / 0.3
-                
-            else:
-                # Normalize the signal using the pre-computed mean and std for each channel all records in each dataset
-                # This helps relieve the precision issue when bfloat16 is used for training
-                std = self.stats[f'{dataset}/{m}/{chn}']['std']                
-                signal_epoch = signal_epoch * 1 / std                
-                if Hz != TARGET_RESAMPLE:
-                    resampled = librosa.resample(signal_epoch, orig_sr=sig_len_epoch//30, target_sr=TARGET_RESAMPLE, axis=0, res_type='soxr_qq')                               
-                else:
-                    resampled = signal_epoch
-                target_signal = torch.tensor(resampled, dtype=torch.float32)            
-            
-            inputs[m] = target_signal
+        for m in modalities_to_use:
+            inputs[m] = self._build_modality_tensor(dataset, subject_name, epoch, m, shift=shift)
 
         return inputs
             
@@ -295,59 +293,8 @@ class SFT_Dataset(Pretrain_Dataset):
         
         shift = (self.sig_len_target - 30) // 2
         
-        for m in modalities_to_use:                                    
-            chns = self.chn_grp_map[f'{dataset}/{m}']            
-            if self.mode == 'train':            
-                chn = random.choice(chns)
-            else:
-                for chn_ in chns:                    
-                    if chn_ in CHNGRP_PICK[m]:
-                        chn = chn_
-                        break
-            
-            # signals = np.load(os.path.join(self.signals_path, m, chn, f'{subject_name}.npy')) # (num_epochs, sampling rate * duration, # channles)            
-            ## READ MMAP DATA ##
-            signals = self.data_dict[f'{dataset}/{m}/{chn}']            
-            sig_info = self.sig_info_dict[f'{dataset}/{m}/{chn}']
-            sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
-            sub_epochs = sub_end - sub_start
-            ## READ MMAP DATA ##                       
-      
-
-            sig_len_epoch = signals.shape[1] # Assume signal shape (num_epochs, sig_len_epoch, 1)
-            Hz = sig_len_epoch // 30  # Assuming 30 seconds per epoch
-            
-            signals = signals[sub_start:sub_end]
-            signals_reshape = np.reshape(signals, (-1,1))     
-            start = max(0, sig_len_epoch * epoch - shift * Hz)
-            end = start + self.sig_len_target * Hz  
-
-            if signals_reshape.shape[0] < end:
-                end = signals_reshape.shape[0]  # Adjust end if it exceeds the length of the signal
-                start = end - self.sig_len_target * Hz  # Adjust start accordingly            
-            
-            signal_epoch = signals_reshape[start:end] 
- 
-            if m == 'SaO2':                
-                resampled = signal_epoch
-                target_signal = torch.tensor(resampled, dtype=torch.float32)
-                if Hz != TARGET_RESAMPLE:
-                    target_signal = target_signal.repeat_interleave(TARGET_RESAMPLE, dim=0)                
-                target_signal = (torch.clamp(target_signal, 0.7, 1.0) - 0.7) / 0.3
-                
-            else:
-                # Normalize the signal using the pre-computed mean and std for each channel all records in each dataset
-                # This helps relieve the precision issue when bfloat16 is used for training
-                std = self.stats[f'{dataset}/{m}/{chn}']['std']
-                signal_epoch = signal_epoch * 1 / std
-                if Hz != TARGET_RESAMPLE:                    
-                    resampled = librosa.resample(signal_epoch, orig_sr=sig_len_epoch//30, target_sr=TARGET_RESAMPLE, axis=0, res_type='soxr_qq')                               
-                else:
-                    resampled = signal_epoch
-                target_signal = torch.tensor(resampled, dtype=torch.float32)
-      
-            
-            inputs[m] = target_signal
+        for m in modalities_to_use:
+            inputs[m] = self._build_modality_tensor(dataset, subject_name, epoch, m, shift=shift)
 
         # Return an empty boolean tensor for mask so default_collate can batch samples.
         # Downstream training code treats an empty tensor as 'no mask'.
@@ -787,7 +734,7 @@ class Seq_Dataset(Pretrain_Dataset):
         
         # Get signal info from first modality to create mask
         m_first = modalities_to_use[0]
-        signals_first, _, sig_len_epoch_first, sub_epochs = self._get_signal_for_modality(dataset, subject_name, m_first)
+        _, _, _, sub_epochs = self._get_signal_for_modality(dataset, subject_name, m_first)
         
         # Update label and create mask based on truncation/padding
         if not self.pretrain_macro and self.ft_task in ['age', 'sex', 'ahi', 'sleep_staging']:

@@ -14,12 +14,8 @@ import numpy as np
 
 import data.data_loader as data_loader
 import yaml
-import math
-# from models.movinets import build_MoViNet
-#os.environ["WANDB_MODE"]="disabled"
 
 import models
-from models.utils import cox_ph_loss, CIndex, AUROC, get_layer_decay_param_groups, WarmupCosineAnnealingLR
 from torchmetrics import MetricCollection
 
 import random
@@ -28,6 +24,7 @@ from configs.global_cfg import TARGET_RESAMPLE, DATASET_PATH, CLASSIFICATION_TAS
 import pickle
 from einops import rearrange
 import pandas as pd
+from train_utils import get_datasets, cox_ph_loss, CIndex, AUROC, get_layer_decay_param_groups, WarmupCosineAnnealingLR
 
 torch.manual_seed(42)
 torch.cuda.manual_seed(42)
@@ -43,8 +40,6 @@ torch.backends.cudnn.allow_tf32 = False
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
 
 class FinetuneDataModule(pl.LightningDataModule):
     def __init__(self,                 
@@ -477,7 +472,8 @@ class ConvMAE1d_Finetune(pl.LightningModule):
         pred = self(inputs, mask=mask)
         
         if self.ft_task == 'sleep_staging' and (mask is not None) and (mask.numel() > 0):            
-            pred = pred.permute(0,2,1)[mask]            
+            # pred = pred.permute(0,2,1)[mask]            
+            pred = pred[mask]
             labels = labels[mask]                
         
         # labels /= 100
@@ -512,7 +508,7 @@ class ConvMAE1d_Finetune(pl.LightningModule):
 
         return loss
 
-    def test_step(self, batch, batch_idx):
+    def test_step(self, batch):
         if self.ft_task == 'diagnosis':
             loss = self.forward_diagnosis(batch, mode='test')
         elif not self.full_night:            
@@ -561,13 +557,13 @@ class ConvMAE1d_Finetune(pl.LightningModule):
             }
         elif self.hparams.scheduler_name == 'WarmupCosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
-            max_steps = int(steps_per_epoch * self.hparams.num_epochs / len(self.cfg['gpus'])) + 1
+            max_steps = steps_per_epoch * self.hparams.num_epochs
             warmup_steps = int(max_steps * 0.1)  # 10% of total steps for warmup
             
             scheduler = WarmupCosineAnnealingLR(
                 optimizer,
-                warmup_steps=warmup_steps,  # Number of warmup steps
-                max_steps=max_steps,
+                warmup_epochs=warmup_steps,  # Number of warmup steps
+                max_epochs=max_steps,
                 eta_min=1e-8
             )
 
@@ -601,10 +597,6 @@ def main():
     all_configs = get_all_configs_from_yaml(os.path.join("configs", args.config + ".yaml"))
     print(all_configs)    
 
-    # Add transforms dynamically if needed
-    # args.transforms = get_transforms()
-    # print(args)
-
     print("Starting Experiment: ", all_configs['experiment_name'])    
         
     config_save_path = os.path.join(all_configs['config_save_path'], all_configs['experiment_name'])
@@ -614,160 +606,13 @@ def main():
         yaml.dump(all_configs, file)    
 
     # Set data paths 
-    # data_root("datasets") directory should be in the same directory as this script
     data_root = os.path.join(BASE_DIR, all_configs['data_root'])
-    # all_configs['signals_path'] = os.path.join(data_root, all_configs['signals_path'])
-    # all_configs['labels_path'] = os.path.join(data_root, all_configs['labels_path']) 
     datasets = all_configs.get('datasets', ['phy'])
 
 
     # Load data
     print("Loading Data")        
-    splits_set = dict()
-    splits_set['train'] = []    
-    splits_set['val'] = []
-    splits_set['test'] = []
-
-    for ds in datasets:
-        # Use Physionet 2018 dataset        
-        if ds == 'phy-tr':
-            # Use Physionet 2018 dataset
-            sample_modality = all_configs.get('modalities', ['EEG'])[0]
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-
-            all_subjects = [sub for sub in sig_info['sig_info'].keys()]    
-            all_subjects.sort()    
-
-            train_files = np.load(os.path.join("data", "physionet_2018_folds.npy"), allow_pickle=True)     
-            
-            new_train_files = []
-            for fold_id in range(1):        
-                fnames = [f for f in train_files[fold_id] if f in all_subjects]
-                new_train_files.append(fnames)    
-
-            train_split = sorted(list(set(all_subjects) - set(new_train_files[0])))[:-50]  # Fold 0
-            val_split = sorted(list(set(all_subjects) - set(new_train_files[0])))[-50:]
-            test_split = sorted(new_train_files[0])
-
-            splits_set['train'].extend([('phy-tr',f) for f in train_split])
-            splits_set['val'].extend([('phy-tr',f) for f in val_split])
-            splits_set['test'].extend([('phy-tr',f) for f in test_split])
-        
-        elif ds == 'kiss':
-
-            sample_modality = all_configs.get('modalities', ['EEG'])[0] # Make sure all modalities have the same number of subjects
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'train', sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-
-            train_split = sorted([sub for sub in sig_info['sig_info'].keys()])
-
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'val', sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-
-            val_split = sorted([sub for sub in sig_info['sig_info'].keys()])
-
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'test', sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-
-            test_split = sorted([sub for sub in sig_info['sig_info'].keys()])
-
-
-            ## TEST: only use EM subjects
-            # train_split = [sub for sub in train_split if 'NX' in sub]
-            # val_split = [sub for sub in val_split if 'NX' in sub]
-            # test_split = [sub for sub in test_split if 'NX' in sub]
-
-            splits_set['train'].extend([('kiss',f) for f in train_split])
-            splits_set['val'].extend([('kiss',f) for f in val_split])
-            splits_set['test'].extend([('kiss',f) for f in test_split])
-
-        elif ds == 'shhs1':
-
-            sample_modality = all_configs.get('modalities', ['EEG'])[0] # Make sure all modalities have the same number of subjects
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'train', sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-
-            all_subjects = sorted([sub for sub in sig_info['sig_info'].keys()])            
-
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'val', sample_modality)
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-            val_subjects = sorted([sub for sub in sig_info['sig_info'].keys()])            
-
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'test', sample_modality)
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-            test_subjects = sorted([sub for sub in sig_info['sig_info'].keys()])
-
-            def get_shhs_lists(shhs_split_file):
-                ids = pd.read_csv(os.path.join("data","shhs_meta_data", shhs_split_file), header=None, names=['a'])
-                ids = ids['a'].values.tolist()    
-                list_files = ["shhs1-20"+id[11:15] for id in ids]
-                return list_files
-            
-            list_files_val = get_shhs_lists("eval_list.txt")
-            list_files_test = get_shhs_lists("test_list.txt")
-
-            missing_cases = ['shhs1-204709','shhs1-204806']
-
-            train_subjects = set(all_subjects) - set(list_files_val) - set(list_files_test) - set(missing_cases)
-            train_subjects = sorted(list(train_subjects)) 
-            val_subjects = set(list_files_val) & set(val_subjects)
-            test_subjects = set(list_files_test) & set(test_subjects)
-
-            val_subjects = sorted(list(val_subjects))
-            test_subjects = sorted(list(test_subjects))
-            
-            splits_set['train'].extend([('shhs1',f) for f in train_subjects])
-            splits_set['val'].extend([('shhs1',f) for f in val_subjects])
-            splits_set['test'].extend([('shhs1',f) for f in test_subjects])
-
-
-        elif 'cfs' in ds or 'isruc' in ds or 'sof' in ds:
-
-            sample_modality = all_configs.get('modalities', ['EEG'])[0] # Make sure all modalities have the same number of subjects
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'train', sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-
-            train_subjects = sorted([sub for sub in sig_info['sig_info'].keys()])            
-
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'val', sample_modality)
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-            val_subjects = sorted([sub for sub in sig_info['sig_info'].keys()])            
-
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'test', sample_modality)
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-            test_subjects = sorted([sub for sub in sig_info['sig_info'].keys()])
-            
-            splits_set['train'].extend([(ds,f) for f in train_subjects])
-            splits_set['val'].extend([(ds,f) for f in val_subjects])
-            splits_set['test'].extend([(ds,f) for f in test_subjects])
-
+    splits_set = get_datasets(datasets, all_configs, data_root, splits=['train', 'val', 'test'])
 
     print("Number of train subjects: ", len(splits_set['train']))
     print("Number of valid subjects: ", len(splits_set['val']))
@@ -920,12 +765,9 @@ def main():
         precision = 'bf16-mixed',        
         # gradient_clip_val=1.0,        
         callbacks=[checkpoint_callback, SaveLastEpochCheckpoint()],
-        # strategy= 'ddp', #'ddp_find_unused_parameters_true',
         strategy='ddp_find_unused_parameters_true',
         accumulate_grad_batches=all_configs['accumulate_grad_batches'],
-        # No sanity check
         num_sanity_val_steps=1,
-        # val_check_interval=10,        
         check_val_every_n_epoch=1,
     )
     
@@ -935,7 +777,6 @@ def main():
         trainer.fit(model, datamodule=data_module)
     
     trainer.test(ckpt_path="best", datamodule=data_module)
-    # trainer.test(model, datamodule=data_module)
     
     wandb_logger.experiment.finish()
     

@@ -259,10 +259,7 @@ class ClassificationMultiConv1dMamba(nn.Module):
             self.koleo_weight = 0.01
             self.tau = 0.1
             self.upsilon = 0.5
-            # if self.dino:
-            #     self.teacher_contr_head = None
-            #     self.register_buffer('dino_center_f', torch.zeros(1, seq_dim))
-                # self.register_buffer('dino_center_r', torch.zeros(1, seq_dim))
+
         else:
             if use_lstm:
                 if self.ft_task == 'diagnosis':
@@ -295,26 +292,26 @@ class ClassificationMultiConv1dMamba(nn.Module):
                 
                 if mask is not None:                    
                     inputs[m] = torch.gather(inputs[m], dim=0, index=nonmask_idx.unsqueeze(-1).unsqueeze(-1).repeat(1, inputs[m].shape[1], inputs[m].shape[2]))
-                
-                
         
         latents_shared, latents_specific, _ = self.encoder(inputs, modalities_to_use)
         
         latents_fused, upsampled = self.fuser(latents_shared, latents_specific)
 
         latents = torch.stack(latents_fused, dim=0) # (M, N, L, D)
-        latents = rearrange(latents, 'm n l d -> n l (m d)')        
-
-        latents_micro = torch.stack(upsampled, dim=0) # (M, N, L, D)
-        latents_micro = rearrange(latents_micro, 'm n l d -> n l (m d)')
+        latents = rearrange(latents, 'm n l d -> n l (m d)')
+        latents_micro = latents       
         
+        # latents_micro = torch.stack(latents_fused, dim=0) # (M, N, L, D)
+        # latents_micro = rearrange(latents_micro, 'm n l d -> n l (m d)')
+
         if not self.pretrain:
             latents_micro = latents_micro.mean(1)
             dummy2 = torch.zeros((N*(L // self.sig_len), latents_micro.shape[-1]), device=latents_micro.device, dtype=latents_micro.dtype)
             dummy2.scatter_(dim=0, index=nonmask_idx.unsqueeze(-1).repeat(1, latents_micro.shape[-1]), src=latents_micro)
             latents_micro = dummy2
             latents_micro = rearrange(latents_micro, '(n1 n2) d -> n1 n2 d', n1=N)
-        
+
+        # Finetuning with micro head only (ablation)
         if self.use_micro:
             return None, latents_micro
         
@@ -359,16 +356,7 @@ class ClassificationMultiConv1dMamba(nn.Module):
             xf, xr = x_macro
             xr = flip_padded_sequences(xr, mask)
             x_macro = torch.cat([xf, xr], dim=-1)
-        # else:
-        #     x_macro, x_micro = feats
             
-        # if not self.use_micro and self.bidi:
-        #     (x_macro_f, x_macro_r), x_micro = feats
-        #     x_macro_r = flip_padded_sequences(x_macro_r, mask)
-        #     x_macro = torch.cat([x_macro_f, x_macro_r], dim=-1)
-        # else:
-        #     x_macro, x_micro = feats
-            # x = torch.cat([xf, x_micro], dim=-1)        
         
         B = x_micro.shape[0]
         lengths = mask.sum(dim=1).long()  # (B,)        

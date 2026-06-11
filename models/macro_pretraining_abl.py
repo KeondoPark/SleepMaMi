@@ -116,12 +116,7 @@ class PretrainingWrapper(nn.Module):
         latents_shared, latents_specific, _ = encoder(inputs, modalities_to_use)
         
         latents_fused, _ = fuser(latents_shared, latents_specific)
-        # print(latents_fused[0].shape)
-
-        # latents_micro = torch.stack(latents_fused, dim=0)
-        # print(latents_fused.shape)
-        # latents_micro = latents_micro.permute(1,2,0,3).contiguous().view(N, L, -1)
-
+        
         latents = torch.stack(latents_fused, dim=0) # (M, N, L, D)
         latents = rearrange(latents, 'm n l d -> n l (m d)')        
 

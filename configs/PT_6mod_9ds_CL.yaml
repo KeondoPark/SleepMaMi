@@ -1,7 +1,7 @@
 project_name: ConvMAE1d_3
 experiment_name: p50_6mod_9ds_kissFix
 data_root: datasets
-datasets: ['phy-tr','phy-te','shhs1','shhs2','kiss','kvss','mros1','mros1-val','mros1-te','mros2','mros2-val','mros2-te','mesa','mesa-val','mesa-te']
+datasets: ['shhs1'] #['phy-tr','phy-te','shhs1','shhs2','kiss','kvss','mros1','mros1-val','mros1-te','mros2','mros2-val','mros2-te','mesa','mesa-val','mesa-te']
 config_save_path: experiments
 results_save_path: experiments
 ckpt_save_path: experiments
@@ -12,7 +12,7 @@ num_workers: 6
 lr: 0.0005
 weight_decay: 0.05
 num_epochs: 2
-batch_size_t: 512
+batch_size_t: 128
 proportion_t: 1.0
 optimizer_name: AdamW
 gpus: [0,1]
@@ -35,7 +35,6 @@ loss: MSE
 loss_weights: {
   'mae': 1.0,
   'moe': 0.001,
-  'ortho': 0.0,
   'contrastive': 0.1,
   'koleo': 0.01
 }

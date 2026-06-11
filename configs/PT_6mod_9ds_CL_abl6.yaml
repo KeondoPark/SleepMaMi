@@ -35,7 +35,6 @@ loss: MSE
 loss_weights: {
   'mae': 0.0,
   'moe': 0.001,
-  'ortho': 0.0,
   'contrastive': 1.0,
   'koleo': 0.1
 }

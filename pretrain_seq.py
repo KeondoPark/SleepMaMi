@@ -1,27 +1,19 @@
 import pytorch_lightning as pl
 from pytorch_lightning.loggers import WandbLogger
 import torch
-from torch.optim.lr_scheduler import _LRScheduler, CosineAnnealingLR
+from torch.optim.lr_scheduler import  CosineAnnealingLR
 import os
-from sklearn.metrics import classification_report
-import wandb
 from pytorch_lightning.callbacks import ModelCheckpoint, Callback
 import numpy as np
 import data.data_loader as data_loader
 import yaml
-import math
-import pandas as pd
-import pickle
-# from models.movinets import build_MoViNet
-#os.environ["WANDB_MODE"]="disabled"
-
-
-# import models_convmae1d
 import models
+
 
 import random
 import argparse
 from configs.global_cfg import TARGET_RESAMPLE, DATASET_PATH
+from train_utils import get_datasets, get_layer_decay_param_groups, WarmupCosineAnnealingLR
 
 torch.manual_seed(42)
 torch.cuda.manual_seed(42)
@@ -35,80 +27,6 @@ random.seed(42)
 from torch.optim.lr_scheduler import LambdaLR
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-def get_layer_decay_param_groups(model, base_lr, weight_decay, layer_decay):
-    """
-    Create parameter groups with layer-wise learning rate decay.
-    Args:
-        model: The model whose parameters are grouped.
-        base_lr: Base learning rate.
-        weight_decay: Weight decay for regularization.
-        layer_decay: Layer decay factor (e.g., 0.75).
-    Returns:
-        A list of parameter groups for the optimizer.
-    """
-    param_groups = []
-    layers = list(model.children())
-    num_layers = len(layers)
-
-    # We use named_parameters to filter by name (e.g., A_log, dt, bias)
-    # But we need to map them back to their layer index for LR decay.
-    for i, layer in enumerate(layers):
-        layer_scale = layer_decay ** (num_layers - i - 1)
-        curr_lr = base_lr * layer_scale
-        
-        # We split parameters in each layer into 'decay' and 'no_decay'
-        params_to_decay = []
-        params_no_decay = []
-
-        for name, param in layer.named_parameters():
-            if not param.requires_grad:
-                continue
-            
-            # Check if it's a Mamba-specific parameter or a standard "no-decay" candidate
-            # Common Mamba names: A_log, D, dt_proj, x_proj, in_proj, conv1d
-            # Standard no-decay: bias, norm weights
-            is_ssm_param = any(ssm_name in name for ssm_name in ['A_log', 'D', 'dt', 'B', 'C'])
-            is_bias_or_norm = name.endswith("bias") or "norm" in name
-            
-            if is_ssm_param or is_bias_or_norm:
-                params_no_decay.append(param)
-            else:
-                params_to_decay.append(param)
-
-        # Add groups for this specific layer
-        if params_to_decay:
-            param_groups.append({
-                "params": params_to_decay,
-                "lr": curr_lr,
-                "weight_decay": weight_decay,
-            })
-        if params_no_decay:
-            param_groups.append({
-                "params": params_no_decay,
-                "lr": curr_lr,
-                "weight_decay": 0.0,
-            })
-
-    return param_groups
-
-
-class WarmupCosineAnnealingLR(_LRScheduler):
-    def __init__(self, optimizer, warmup_epochs, max_epochs, eta_min=1e-8, last_epoch=-1):
-        self.warmup_epochs = warmup_epochs
-        self.max_epochs = max_epochs
-        self.eta_min = eta_min
-        super(WarmupCosineAnnealingLR, self).__init__(optimizer, last_epoch)
-
-    def get_lr(self):
-        if self.last_epoch < self.warmup_epochs:
-            # Linear warmup
-            return [base_lr * (self.last_epoch + 1) / self.warmup_epochs for base_lr in self.base_lrs]
-        else:
-            # Cosine annealing
-            progress = (self.last_epoch - self.warmup_epochs) / (self.max_epochs - self.warmup_epochs)
-            return [self.eta_min + (base_lr - self.eta_min) * (1 + math.cos(math.pi * progress)) / 2 for base_lr in self.base_lrs]
-
 
 class PretrainDataModule(pl.LightningDataModule):
     def __init__(self,                    
@@ -406,94 +324,12 @@ def main():
 
     # Set data paths     
     data_root = os.path.join(BASE_DIR, all_configs['data_root'])
-    
+    datasets = all_configs.get('datasets', ['phy'])
 
     # Load data
     print("Loading Data")
-    splits_set = dict()     
-    splits_set['train'] = []
-    datasets = all_configs.get('datasets', ['phy'])
-        
-    for ds in datasets:
-        # Use Physionet 2018 dataset        
-        if ds == 'phy-tr':
-            sample_modality = all_configs.get('modalities', ['EEG'])[0]
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-
-            all_subjects = [sub for sub in sig_info['sig_info'].keys()]    
-            all_subjects.sort()    
-
-            train_files = np.load(os.path.join("data", "physionet_2018_folds.npy"), allow_pickle=True)     
+    splits_set = get_datasets(datasets, all_configs, data_root, splits=['train'])
             
-            new_train_files = []
-            for fold_id in range(1):        
-                fnames = [f for f in train_files[fold_id] if f in all_subjects]
-                new_train_files.append(fnames)    
-
-            all_subjects = list(set(all_subjects) - set(new_train_files[0]))  # Fold 0
-            splits_set['train'].extend([('phy-tr', f) for f in all_subjects])
-
-        elif ds in ['phy-te', 'mros1-val', 'mros1-te','mros2-val','mros2-te','mesa-val','mesa-te']:
-            sample_modality = all_configs.get('modalities', ['EEG'])[0]
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-
-            all_subjects = [sub for sub in sig_info['sig_info'].keys()]    
-            all_subjects.sort()    
-
-            train_files = np.load(os.path.join("data", "physionet_2018_folds.npy"), allow_pickle=True)     
-            
-            splits_set['train'].extend([(ds, f) for f in all_subjects])
-        
-        elif ds == 'shhs1':
-            sample_modality = all_configs.get('modalities', ['EEG'])[0]
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'train', sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-            
-            all_subjects = [sub for sub in sig_info['sig_info'].keys()]    
-            all_subjects.sort()
-
-            def get_shhs_lists(shhs_split_file):
-                ids = pd.read_csv(os.path.join("data","shhs_meta_data", shhs_split_file), header=None, names=['a'])
-                ids = ids['a'].values.tolist()    
-                list_files = ["shhs1-20"+id[11:15] for id in ids]
-                return list_files
-            
-            list_files_val = get_shhs_lists("eval_list.txt")
-            list_files_test = get_shhs_lists("test_list.txt")
-
-            all_subjects = set(all_subjects) - set(list_files_val) - set(list_files_test)
-            all_subjects = list(all_subjects)
-            all_subjects.sort()
-
-            splits_set['train'].extend([('shhs1', f) for f in all_subjects])
-        
-
-        elif ds in ['shhs2', 'kiss','kvss','mros1','mros2','mesa']:
-            sample_modality = all_configs.get('modalities', ['EEG'])[0]
-            sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'train', sample_modality)
-            chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-            info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-            with open(info_path, 'rb') as f:
-                sig_info = pickle.load(f)
-            
-            all_subjects = [sub for sub in sig_info['sig_info'].keys()]    
-            all_subjects.sort()            
-
-            splits_set['train'].extend([(ds, f) for f in all_subjects])
-            
-
-    # splits_set['train'] = splits_set['train'][:20]
     print("Number of train subjects: ", len(splits_set['train']))
 
     if all_configs['pretrain_checkpoint']:
@@ -608,13 +444,9 @@ def main():
         logger=wandb_logger,
         precision = 'bf16-mixed',
         callbacks=[checkpoint_callback, SaveLastEpochCheckpoint(), ReshuffleDatasetCallback()],
-        # strategy= 'ddp', #'ddp_find_unused_parameters_true',
         strategy= 'ddp_find_unused_parameters_true',
         accumulate_grad_batches=all_configs['accumulate_grad_batches'],
-        # No sanity check
-        num_sanity_val_steps=0,
-        # val_check_interval=10,        
-        # check_val_every_n_epoch=1,
+        num_sanity_val_steps=1,
         log_every_n_steps=1
     )
     if all_configs['previous_checkpoint']:
