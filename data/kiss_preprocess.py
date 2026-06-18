@@ -37,7 +37,7 @@ def process_ecg(args):
     sig, chn_grp, chn, split = args
     sig_path = os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn, sig)
     data = np.load(sig_path)
-    # data = data.reshape(-1, 1)
+    
     data = data.reshape(-1,)
     # Apply bandpass filter
     filtered = butter_bandpass_filter(data, ECG_LOWCUT, ECG_HIGHCUT, SAMPLING_RATE)
@@ -72,8 +72,7 @@ def process_ecg(args):
 def process_eeg(args):
     sig, chn_grp, chn, split = args
     sig_path = os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn, sig)
-    data = np.load(sig_path)
-    # data = data.reshape(-1, 1)
+    data = np.load(sig_path)    
     data = data.reshape(-1,)
     # Apply bandpass filter
     filtered = butter_bandpass_filter(data, EEG_LOWCUT, EEG_HIGHCUT, SAMPLING_RATE)
@@ -97,8 +96,7 @@ def process_eeg(args):
 def process_emg(args):
     sig, chn_grp, chn, split = args
     sig_path = os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn, sig)
-    data = np.load(sig_path)
-    # data = data.reshape(-1, 1)
+    data = np.load(sig_path)    
     data = data.reshape(-1,)
     # Apply bandpass filter
     filtered = butter_bandpass_filter(data, EMG_LOWCUT, EMG_HIGHCUT, SAMPLING_RATE)
@@ -122,13 +120,10 @@ def process_emg(args):
 def process_flow(args):
     sig, chn_grp, chn, split = args
     sig_path = os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn, sig)
-    data = np.load(sig_path)
-    # data = data.reshape(-1, 1)
+    data = np.load(sig_path)    
     data = data.reshape(-1,)
     # Apply bandpass filter
     filtered = butter_bandpass_filter(data, FLOW_LOWCUT, FLOW_HIGHCUT, SAMPLING_RATE)    
-    
-    # median filter?
 
     if do_resample:        
         filtered = librosa.resample(filtered, orig_sr=SAMPLING_RATE, target_sr=TARGET_RESAMPLE, axis=0, res_type='soxr_qq')
@@ -187,8 +182,7 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
     def _process(sig_list, chn_grp, chn, split):
         
         print(f"Processing {chn_grp}/{chn}")
-        if chn_grp in ['EEG','EOG']:        
-            # sig_list = sorted(os.listdir(os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn)))
+        if chn_grp in ['EEG','EOG']:                    
             input_list = [(sig, chn_grp, chn, split) for sig in sig_list]
 
             with multiprocessing.Pool(NUM_PROCESS) as pool:
@@ -198,8 +192,7 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
                 save_mmap(results, sig_list, chn_grp, chn, split)
             del results
 
-        elif chn_grp in ['EMG']:
-            # sig_list = sorted(os.listdir(os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn)))
+        elif chn_grp in ['EMG']:            
             input_list = [(sig, chn_grp, chn, split) for sig in sig_list]
             with multiprocessing.Pool(NUM_PROCESS) as pool:
                 results = list(tqdm(pool.imap(process_emg, input_list), total=len(input_list)))
@@ -209,8 +202,6 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
             del results
 
         elif chn_grp in ['ECG']:            
-
-            # sig_list = sorted(os.listdir(os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn)))
             input_list = [(sig, chn_grp, chn, split) for sig in sig_list]
             with multiprocessing.Pool(NUM_PROCESS) as pool:
                 results = list(tqdm(pool.imap(process_ecg, input_list), total=len(input_list)))
@@ -218,8 +209,7 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
                 save_mmap(results, sig_list, chn_grp, chn, split)
             del results
 
-        elif chn_grp in ['ABD', 'CHEST', 'AIRFLOW']:
-            # sig_list = sorted(os.listdir(os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn)))
+        elif chn_grp in ['ABD', 'CHEST', 'AIRFLOW']:            
             input_list = [(sig, chn_grp, chn, split) for sig in sig_list]
             with multiprocessing.Pool(NUM_PROCESS) as pool:
                 results = list(tqdm(pool.imap(process_flow, input_list), total=len(input_list)))
@@ -234,7 +224,13 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
                 if do_resample or chn == 'SaO2':
                     data = data.reshape(-1, 1)
                     if chn == 'SaO2':
-                        data = librosa.resample(data, orig_sr=SAMPLING_RATE, target_sr=1, axis=0, res_type='soxr_qq')
+                        # When saving to "npy" (for inference testing), resample to 100 Hz. 
+                        # When saving to "mmap" (for training), resample to 1 Hz.
+                        if cfg.save_type == 'npy':
+                            target_sr = 100
+                        else:
+                            target_sr = 1
+                        data = librosa.resample(data, orig_sr=SAMPLING_RATE, target_sr=target_sr, axis=0, res_type='soxr_qq')
                         data = data / 100
                         if round(np.max(data)) > 1 or round(np.min(data)) < 0:
                             print(f"Warning: SaO2 values out of range: {sig} with min {np.min(data)} and max {np.max(data)}")
@@ -242,8 +238,6 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
                     else:
                         data = librosa.resample(data, orig_sr=SAMPLING_RATE, target_sr=TARGET_RESAMPLE, axis=0, res_type='soxr_qq')
                         data = data.reshape(-1, TARGET_RESAMPLE*30)
-                # output_path = os.path.join(BASE_PATH, cfg.output_dir, chn_grp, chn, sig)
-                # shutil.copy(sig_path, output_path)
                 if cfg.save_type == 'npy':
                     # Save processed data
                     output_path = os.path.join(BASE_PATH, cfg.output_dir, split, chn_grp, chn, sig)
@@ -251,8 +245,9 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
                     np.save(output_path, data)
                 elif cfg.save_type == 'mmap':
                     results.append(data)
-            # sig_list = sorted(os.listdir(os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn)))
-            save_mmap(results, sig_list, chn_grp, chn, split)
+                    
+            if cfg.save_type == 'mmap':
+                save_mmap(results, sig_list, chn_grp, chn, split)
             del results
         gc.collect()
     

@@ -68,6 +68,34 @@ LABELS_PATH = {
     }
 }
 
+# Should be located in 'datasets/demographics/' directory
+DEMO_MAPS = {
+    'phy-tr': 'phy_demographics.pkl',
+    'phy-te': 'phy_demographics.pkl',
+    'mros1': 'mros1_demographics.pkl',
+    'mros1-val': 'mros1_demographics.pkl',
+    'mros1-te': 'mros1_demographics.pkl',
+    'mros2': 'mros2_demographics.pkl',
+    'mros2-val': 'mros2_demographics.pkl',
+    'mros2-te': 'mros2_demographics.pkl',
+    'mesa': 'mesa_demographics.pkl',
+    'mesa-val': 'mesa_demographics.pkl',
+    'mesa-te': 'mesa_demographics.pkl',
+}
+
+PID_PREFIX_MAP = {
+                'shhs1': 'shhs1',
+                'shhs2': 'shhs2',
+                'mros1': 'mros-visit1',
+                'mros1-val': 'mros-visit1',
+                'mros1-te': 'mros-visit1',
+                'mros2': 'mros-visit2',
+                'mros2-val': 'mros-visit2',
+                'mros2-te': 'mros-visit2',
+                'mesa': 'mesa-sleep',
+                'mesa-val': 'mesa-sleep',
+                'mesa-te': 'mesa-sleep',
+            }
 
 CLASSIFICATION_TASKS = ['sleep_staging', 'apnea_seg', 'sex']
 REGRESSION_TASKS = ['age', 'ahi']

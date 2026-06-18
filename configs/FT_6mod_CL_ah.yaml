@@ -1,7 +1,7 @@
 project_name: ConvMAE1d_FT
-experiment_name: FT_p50_6mod_9ds_kissFix_ah_sof
+experiment_name: FT_p50_6mod_9ds_kissFix_ah
 data_root: datasets
-datasets: ['sof']
+datasets: ['shhs1']
 config_save_path: experiments
 results_save_path: experiments
 ckpt_save_path: experiments

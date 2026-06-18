@@ -18,7 +18,7 @@ from tqdm import tqdm
 import math
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from configs.global_cfg import TARGET_RESAMPLE, DATASET_PATH, LABELS_PATH, EPOCH_LEN_MAX, EPOCH_LEN_MIN
+from configs.global_cfg import TARGET_RESAMPLE, DATASET_PATH, LABELS_PATH, EPOCH_LEN_MAX, EPOCH_LEN_MIN, DEMO_MAPS, PID_PREFIX_MAP
 
 CHNGRP_PICK = {
     'EEG': ['C3-M2','C3-A2'],
@@ -132,13 +132,23 @@ class Pretrain_Dataset(Dataset):
             if chn in CHNGRP_PICK[modality]:
                 return chn
         return chns[0]
+    
+    def _get_signal_for_modality(self, dataset, subject_name, m):
+        """Get signal data for a specific modality."""
+        
+        chn = self._get_channel(dataset, m)        
+        sig_info = self.sig_info_dict[f'{dataset}/{m}/{chn}']
+        sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
+        sub_epochs = sub_end - sub_start
+        signals = self.data_dict[f'{dataset}/{m}/{chn}'][sub_start:sub_end]
+        sig_len_epoch = signals.shape[1]
+        
+        return signals, chn, sig_len_epoch, sub_epochs
 
     def _load_signal_epoch(self, dataset, subject_name, modality, epoch, shift=0):
         """Load and slice a single modality epoch from mmap storage."""
-        chn = self._get_channel(dataset, modality)
-        sig_info = self.sig_info_dict[f'{dataset}/{modality}/{chn}']
-        sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
-        signals = self.data_dict[f'{dataset}/{modality}/{chn}'][sub_start:sub_end]
+        
+        signals, chn, sig_len_epoch, _ = self._get_signal_for_modality(dataset, subject_name, modality)
 
         sig_len_epoch = signals.shape[1]
         hz = sig_len_epoch // 30
@@ -484,19 +494,7 @@ class Seq_Dataset(Pretrain_Dataset):
         """Load demographic data for all datasets."""
         self.demographics = dict()
         
-        dataset_map = {
-            'phy-tr': 'phy_demographics.pkl',
-            'phy-te': 'phy_demographics.pkl',
-            'mros1': 'mros1_demographics.pkl',
-            'mros1-val': 'mros1_demographics.pkl',
-            'mros1-te': 'mros1_demographics.pkl',
-            'mros2': 'mros2_demographics.pkl',
-            'mros2-val': 'mros2_demographics.pkl',
-            'mros2-te': 'mros2_demographics.pkl',
-            'mesa': 'mesa_demographics.pkl',
-            'mesa-val': 'mesa_demographics.pkl',
-            'mesa-te': 'mesa_demographics.pkl',
-        }
+
         
         # Datasets to skip
         skip_datasets = {'isruc', 'cfs', 'sof'}
@@ -507,7 +505,7 @@ class Seq_Dataset(Pretrain_Dataset):
                 continue
             
             # Get demographics file path
-            demo_file = dataset_map.get(dataset, f'{dataset}_demographics.pkl')
+            demo_file = DEMO_MAPS.get(dataset, f'{dataset}_demographics.pkl')
             demo_path = os.path.join(self.data_root, 'demographics', demo_file)
             
             if not os.path.exists(demo_path):
@@ -516,25 +514,10 @@ class Seq_Dataset(Pretrain_Dataset):
             
             with open(demo_path, 'rb') as f:
                 demo_data = pickle.load(f)
-            
-            # Map dataset-specific IDs to standardized format
-            pid_prefix_map = {
-                'shhs1': 'shhs1',
-                'shhs2': 'shhs2',
-                'mros1': 'mros-visit1',
-                'mros1-val': 'mros-visit1',
-                'mros1-te': 'mros-visit1',
-                'mros2': 'mros-visit2',
-                'mros2-val': 'mros-visit2',
-                'mros2-te': 'mros-visit2',
-                'mesa': 'mesa-sleep',
-                'mesa-val': 'mesa-sleep',
-                'mesa-te': 'mesa-sleep',
-            }
-            
+
             for pid, demo in demo_data.items():
-                if dataset in pid_prefix_map:
-                    prefix = pid_prefix_map[dataset]
+                if dataset in PID_PREFIX_MAP:
+                    prefix = PID_PREFIX_MAP[dataset]
                     if dataset in ['mros1', 'mros1-val', 'mros1-te', 'mros2', 'mros2-val', 'mros2-te']:
                         pid = f'{prefix}-{pid.lower()}'
                     elif dataset in ['mesa', 'mesa-val', 'mesa-te']:
@@ -700,25 +683,7 @@ class Seq_Dataset(Pretrain_Dataset):
             demo['ahi'] = float(ahi) if ahi is not None and not (isinstance(ahi, float) and math.isnan(ahi)) else -1.0
         
         return demo
-    
-    def _get_signal_for_modality(self, dataset, subject_name, m):
-        """Get signal data for a specific modality."""
-        chns = self.chn_grp_map[f'{dataset}/{m}']
-        if self.mode == 'train':
-            chn = random.choice(chns)
-        else:
-            chn = next((c for c in chns if c in CHNGRP_PICK[m]), chns[0])
-        
-        signals = self.data_dict[f'{dataset}/{m}/{chn}']
-        sig_info = self.sig_info_dict[f'{dataset}/{m}/{chn}']
-        sub_start, sub_end = sig_info['sig_info'][subject_name]['pos']
-        sub_epochs = sub_end - sub_start
-        signals = signals[sub_start:sub_end]
-        sig_len_epoch = signals.shape[1]
-        
-        return signals, chn, sig_len_epoch, sub_epochs
-
-
+   
     def __getitem__(self, idx, modalities_override=None):
         """Get a full-night sequence of signals with optional dual views."""
         dataset, subject_name = self.index_map[idx]

@@ -29,15 +29,7 @@ NUM_PROCESS = 4
 import argparse
 import multiprocessing
 
-
-
-# SAMPLING_RATE = 250 if cfg.shhs2 else 125
 TARGET_RESAMPLE = 100
-
-# do_resample = (SAMPLING_RATE != TARGET_RESAMPLE)
-
-
-
 
 
 def process_ecg(args):     
@@ -219,8 +211,7 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
 
 
         else:
-            results = []
-            # for sig in tqdm(sorted(os.listdir(os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn)))):
+            results = []            
             for sig in tqdm(sig_list):
                 sig_path = os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn, sig)
                 data = np.load(sig_path)
@@ -237,8 +228,7 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
                     else:
                         data = librosa.resample(data, orig_sr=sampling_rate, target_sr=TARGET_RESAMPLE, axis=0, res_type='soxr_qq')
                         data = data.reshape(-1, TARGET_RESAMPLE*30)
-                # output_path = os.path.join(BASE_PATH, cfg.output_dir, chn_grp, chn, sig)
-                # shutil.copy(sig_path, output_path)
+                
                 if cfg.save_type == 'npy':
                     # Save processed data
                     output_path = os.path.join(BASE_PATH, cfg.output_dir, chn_grp, chn, sig)
@@ -246,21 +236,9 @@ def preprocess(sig_list, chn_grp=None, chn=None, split='train'):
                     np.save(output_path, data)
                 elif cfg.save_type == 'mmap':
                     results.append(data)
-            # sig_list = sorted(os.listdir(os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn)))
-            save_mmap(results, sig_list, chn_grp, chn, split)
-            # for sig in tqdm(os.listdir(os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn))):
-            #     sig_path = os.path.join(BASE_PATH, cfg.data_dir, chn_grp, chn, sig)
-            #     output_path = os.path.join(BASE_PATH, cfg.output_dir, chn_grp, chn, sig)
-            #     # shutil.copy(sig_path, output_path)
-            #     data = np.load(sig_path)
-            #     data = data.reshape(-1, 1)
-            #     data = librosa.resample(data, orig_sr=SAMPLING_RATE, target_sr=TARGET_RESAMPLE, axis=0, res_type='soxr_qq')
-            #     data = data.reshape(-1, TARGET_RESAMPLE*30)
-                
-            #     # Save processed data
-            #     output_path = os.path.join(BASE_PATH, cfg.output_dir, chn_grp, chn, sig)
-            #     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-            #     np.save(output_path, data)
+            if cfg.save_type == 'mmap':
+                save_mmap(results, sig_list, chn_grp, chn, split)
+
 
     if chn_grp is not None and chn is not None:
         _process(sig_list, chn_grp, chn, split)
@@ -323,7 +301,6 @@ if __name__ == '__main__':
 
 
     # Reorganize annotations files
-    # ANN_PATH = os.path.join(BASE_PATH, 'shhs1/annotations')
     if cfg.ann_split and not cfg.shhs2:
         ANN_PATH = os.path.join(os.path.dirname(os.path.join(BASE_PATH, cfg.data_dir)), 'annotations')
         NEW_ANN_PATH = ANN_PATH.replace('annotations', 'annotations_split')

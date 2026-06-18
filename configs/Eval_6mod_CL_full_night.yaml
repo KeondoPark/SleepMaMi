@@ -1,5 +1,5 @@
 project_name: ConvMAE1d_FT
-experiment_name: Eval_PTseq_p50_6mod_9ds_kissFix_diag_micro
+experiment_name: Eval_PTseq_p50_6mod_9ds_kissFix_diag
 data_root: datasets
 datasets: ['shhs1']
 config_save_path: experiments
@@ -13,10 +13,10 @@ num_workers: 6
 loss: coxph
 batch_size_v: 32
 proportion_v: 1.0
-gpus: [0]
+gpus: [0,1]
 num_experts: 4
 num_experts_per: 2
-pretrain_checkpoint: PTseq_p50_6mod_9ds_kissFix_diag_micro-final.ckpt  # PTseq_p50_4mod_hier_2_2_lgonly_4ds_CL_koelo_full_night-final.ckpt  # p50_4mod_hier_2_2_lgonly_4ds_CL_koelo-final.ckpt # 
+pretrain_checkpoint: FT_PTseq_p50_6mod_9ds_kissFix-final.ckpt  # PTseq_p50_4mod_hier_2_2_lgonly_4ds_CL_koelo_full_night-final.ckpt  # p50_4mod_hier_2_2_lgonly_4ds_CL_koelo-final.ckpt # 
 previous_run_id: null
 previous_checkpoint: null
 scheduler_name: CosineAnnealingLR
@@ -29,6 +29,6 @@ full_night: True
 from_seq_pretrain: True
 seq_truncate: False
 use_lstm: False
-use_micro: True
-save_results: True
+use_micro: False
+save_results: False
 save_emb: False
