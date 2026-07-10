@@ -15,7 +15,7 @@ This is the code respository for **SleepMaMi: A Universal Sleep Foundation Model
 
 ## Prerequisites
 ```
-conda create -n sleepmami python==3.9
+conda create -n sleepmami python==3.10
 conda activate sleepmami
 pip install -r requirements.txt
 
