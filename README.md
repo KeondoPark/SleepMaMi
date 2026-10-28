@@ -7,13 +7,16 @@ This is the code respository for **SleepMaMi: A Universal Sleep Foundation Model
 [![Paper](https://img.shields.io/badge/paper-arXiv-red)](https://arxiv.org/abs/2602.07628)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-brightgreen)](#installation)
-<!-- [![Webpage](https://img.shields.io/badge/website-demo-blue)](https://yang-ai-lab.github.io/osf/) -->
-<!-- [![HuggingFace](https://img.shields.io/badge/%F0%9F%A4%97%20HuggingFace-OSF--Base-FFD21E)](https://huggingface.co/yang-ai-lab/OSF-Base) -->
+[![HuggingFace](https://img.shields.io/badge/%F0%9F%A4%97%20HuggingFace-SleepMaMi-FFD21E)](https://huggingface.co/gundo0102/SleepMaMi)
 
 
 
 
 ## Prerequisites
+A CUDA GPU is required for training and inference: the FlashAttention and
+Mamba (`mamba-ssm`) kernels used by the encoders have no CPU implementation.
+Use a GPU that FlashAttention 2 supports (Ampere or newer, e.g. A100 / RTX 30xx+).
+
 ```
 conda create -n sleepmami python==3.10
 conda activate sleepmami
@@ -67,9 +70,9 @@ were trained on.
 
 | Task | Backbone | Output | Ckpt|
 |------|----------|--------|-----|
-| `micro` | `ClassificationMultiConv1d` (`classification_multi`) | per-epoch Micro feature | [link](https://1drv.ms/u/c/9eb4897c42e14875/IQDelBKo4KRZQY5AZ2RMm-f-AUeQdBSgxjYhXQlajqdkEb8?e=DPLLP4)
-| `macro_micro` | `ClassificationMultiConv1dMamba` (`classification_multi_full_night`) | full-night Macro + per-epoch Micro features |[link](https://1drv.ms/u/c/9eb4897c42e14875/IQAN0Lx8rjnXSLTHhBQ162hUAUTanzicqp--gicfRNqGHXs?e=YTa81l)
-| `sleep_staging` | `ClassificationMultiConv1dMamba` + classification head (SHHS1) | predicted sleep stage per epoch | [link](https://1drv.ms/u/c/9eb4897c42e14875/IQC5KL0va-0xRYjYdCQL2hWhASA-J_4RfEX_l0Bu-Sqp3YY?e=87wxX6)
+| `micro` | `ClassificationMultiConv1d` (`classification_multi`) | per-epoch Micro feature | [micro.safetensors](https://huggingface.co/gundo0102/SleepMaMi/resolve/main/checkpoints/micro.safetensors)
+| `macro_micro` | `ClassificationMultiConv1dMamba` (`classification_multi_full_night`) | full-night Macro + per-epoch Micro features |[macro_micro.safetensors](https://huggingface.co/gundo0102/SleepMaMi/resolve/main/checkpoints/macro_micro.safetensors)
+| `sleep_staging` | `ClassificationMultiConv1dMamba` + classification head (SHHS1) | predicted sleep stage per epoch | [sleep_staging.safetensors](https://huggingface.co/gundo0102/SleepMaMi/resolve/main/checkpoints/sleep_staging.safetensors)
 
 **Input.** Provide one `.npy` per modality holding the full night as a sequence
 of 30-s epochs, shape `(N, sig_len)` where `sig_len = 3000` 
@@ -79,21 +82,21 @@ of 30-s epochs, shape `(N, sig_len)` where `sig_len = 3000`
 ```bash
 # 1. Micro feature from the epoch-level Micro-Encoder
 python inference.py --task micro \
-    --checkpoint <micro_pretrain>.ckpt \
+    --checkpoint checkpoints/micro.safetensors \
     --npy_dir /path/to/night --num_epochs 20
 
 # 2. Macro- and Micro-features from the full-night model
 python inference.py --task macro_micro \
-    --checkpoint <macro_pretrain>.ckpt \
+    --checkpoint checkpoints/macro_micro.safetensors \
     --npy_dir /path/to/night
 
 # 3. Sleep staging (Macro + Micro features + classification head)
 python inference.py --task sleep_staging \
-    --checkpoint <finetuned>.ckpt \
+    --checkpoint checkpoints/sleep_staging.safetensors \
     --npy_dir /path/to/night
 
 # Explicit per-modality paths instead of a directory:
-python inference.py --task sleep_staging --checkpoint <finetuned>.ckpt \
+python inference.py --task sleep_staging \
     --npy EEG=EEG.npy EOG=EOG.npy ECG=ECG.npy RESP=RESP.npy EMG=EMG.npy SaO2=SaO2.npy
 ```
 
@@ -103,6 +106,13 @@ Notes:
   by 100 first), and other modalities are z-normalized per epoch (re-applied by
   RevIN internally). Pass `--no_normalize` if your `.npy` arrays are already
   preprocessed.
+- Released checkpoints (`checkpoints/*.safetensors`) contain model weights only
+  (no optimizer / scheduler state). `--checkpoint` defaults to
+  `checkpoints/<task>.safetensors`; a Lightning `.ckpt` from your own
+  `finetune.py` run can also be passed, or converted to the same format with
+  `train_utils.export_inference_weights`.
+- Inference must run on a CUDA GPU (`--device cuda`, the default when one is
+  available); running on CPU fails in the FlashAttention kernel.
 - `--dtype bfloat16` reproduces the `bf16-mixed` precision used in training.
 - `micro` / `macro_micro` only need an encoder (pretrained) checkpoint — the
   classification head is left uninitialized and unused. `sleep_staging`

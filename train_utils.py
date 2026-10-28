@@ -5,6 +5,7 @@ import pandas as pd
 from torch.optim.lr_scheduler import _LRScheduler
 import math
 import torch
+from safetensors.torch import save_file
 from lifelines.utils import concordance_index
 from torchmetrics import Metric, MetricCollection
 from torchmetrics.utilities import dim_zero_cat
@@ -101,6 +102,39 @@ def get_datasets(datasets, all_configs, data_root, splits=['train']):
 
     return splits_set
 
+
+
+def export_inference_weights(ckpt_path, model, out_path, metadata=None):
+    """
+    Strip a Lightning checkpoint down to the weights `model` loads and save them
+    as safetensors (no optimizer / scheduler / callback state, no pickle).
+
+    `model` is the inference backbone, e.g. `inference.build_micro_model()` or
+    `inference.build_full_night_model()`. Keys are saved without the `model.`
+    prefix; `pos_embed` is skipped since it is a fixed sin-cos table rebuilt at
+    model construction. Keys absent from the checkpoint (e.g. `head` for a
+    pretraining checkpoint) are not saved.
+
+        from inference import build_micro_model
+        export_inference_weights("experiments/micro.ckpt", build_micro_model(),
+                                 "checkpoints/micro.safetensors", {"task": "micro"})
+    """
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    src = ckpt["state_dict"] if "state_dict" in ckpt else ckpt
+
+    weights = {}
+    for k in model.state_dict():
+        if "pos_embed" in k:
+            continue
+        if f"model.{k}" in src:
+            weights[k] = src[f"model.{k}"].detach().clone().contiguous()
+        elif k in src:
+            weights[k] = src[k].detach().clone().contiguous()
+
+    meta = {"source_epoch": str(ckpt.get("epoch")), "source_global_step": str(ckpt.get("global_step"))}
+    meta.update({k: str(v) for k, v in (metadata or {}).items()})
+    save_file(weights, out_path, metadata=meta)
+    return weights
 
 
 def get_layer_decay_param_groups(model, base_lr, weight_decay, layer_decay):
