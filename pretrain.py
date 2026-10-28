@@ -176,7 +176,7 @@ class ConvMAE1d_Pretrain(pl.LightningModule):
             
         elif self.hparams.scheduler_name == 'WarmupCosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
-            max_steps = steps_per_epoch * self.hparams.num_epochs
+            max_steps = int(steps_per_epoch * self.cfg["num_epochs"] / len(self.cfg['gpus'])) + 1
             warmup_steps = int(max_steps * 0.1)  # 10% of total steps for warmup
             
             scheduler = WarmupCosineAnnealingLR(
@@ -231,77 +231,7 @@ def main():
     # Load data
     print("Loading Data")
     splits_set = get_datasets(datasets, all_configs, data_root, splits=['train'])
-    # splits_set = dict()     
-    # splits_set['train'] = []
-    # 
     
-    # for ds in datasets:
-    #     # Use Physionet 2018 dataset        
-    #     if ds == 'phy-tr':
-    #         sample_modality = all_configs.get('modalities', ['EEG'])[0]
-    #         sample_dir = os.path.join(data_root, DATASET_PATH[ds], sample_modality)
-    #         chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-    #         info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-    #         with open(info_path, 'rb') as f:
-    #             sig_info = pickle.load(f)
-
-    #         all_subjects = [sub for sub in sig_info['sig_info'].keys()]    
-    #         all_subjects.sort()    
-
-    #         splits_set['train'].extend([('phy-tr', f) for f in all_subjects])
-    #     elif ds in ['phy-te', 'mros1-val', 'mros1-te','mros2-val','mros2-te','mesa-val','mesa-te']:
-    #         sample_modality = all_configs.get('modalities', ['EEG'])[0]
-    #         sample_dir = os.path.join(data_root, DATASET_PATH[ds], sample_modality)
-    #         chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-    #         info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-    #         with open(info_path, 'rb') as f:
-    #             sig_info = pickle.load(f)
-
-    #         all_subjects = sorted([sub for sub in sig_info['sig_info'].keys()])            
-    #         splits_set['train'].extend([(ds, f) for f in all_subjects])
-         
-
-    #     elif ds == 'shhs1':
-    #         sample_modality = all_configs.get('modalities', ['EEG'])[0]
-    #         sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'train', sample_modality)
-    #         chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-    #         info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-    #         with open(info_path, 'rb') as f:
-    #             sig_info = pickle.load(f)
-            
-    #         all_subjects = sorted([sub for sub in sig_info['sig_info'].keys()])            
-
-    #         def get_shhs_lists(shhs_split_file):
-    #             ids = pd.read_csv(os.path.join("data","shhs_meta_data", shhs_split_file), header=None, names=['a'])
-    #             ids = ids['a'].values.tolist()    
-    #             list_files = ["shhs1-20"+id[11:15] for id in ids]
-    #             return list_files
-            
-    #         list_files_val = get_shhs_lists("eval_list.txt")
-    #         list_files_test = get_shhs_lists("test_list.txt")
-
-    #         all_subjects = set(all_subjects) - set(list_files_val) - set(list_files_test)
-    #         all_subjects = sorted(list(all_subjects))            
-
-    #         splits_set['train'].extend([('shhs1', f) for f in all_subjects])
-        
-
-    #     elif ds in ['kiss','kvss','shhs2', 'mros1','mros2','mesa']:
-    #         sample_modality = all_configs.get('modalities', ['EEG'])[0]
-    #         sample_dir = os.path.join(data_root, DATASET_PATH[ds], 'train', sample_modality)
-    #         chns = [f.split('.')[0] for f in os.listdir(sample_dir) if f.endswith('mmap')]
-    #         info_path = os.path.join(sample_dir, f'{chns[0]}.pickle')
-    #         with open(info_path, 'rb') as f:
-    #             sig_info = pickle.load(f)
-            
-    #         all_subjects = sorted([sub for sub in sig_info['sig_info'].keys()])  
-
-    #         # all_subjects = [sub for sub in all_subjects if 'NX' in sub]
-    #         splits_set['train'].extend([(ds, f) for f in all_subjects])
-            
-    #     print(f"Number of subjects in {ds}: ", len(all_subjects))  
-
-    # splits_set['train'] = splits_set['train'][:20]
     print("Number of train subjects: ", len(splits_set['train']))
     # pd.DataFrame(splits_set['train']).to_csv('train_subjects.csv', index=False, header=False)
 
@@ -346,17 +276,7 @@ def main():
         )
     
     print("Model Loaded")    
-    
-    
-    
-    # checkpoint_callback = ModelCheckpoint(
-    #     monitor='train_loss',
-    #     mode='min',
-    #     save_top_k=1,
-    #     dirpath=all_configs['ckpt_save_path'],
-    #     filename=all_configs['experiment_name'] + '-{epoch:02d}-{train_loss:.2f}',
-    #     verbose=True
-    # )
+
     
     checkpoint_callback = ModelCheckpoint(
         dirpath=all_configs['ckpt_save_path'],

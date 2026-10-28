@@ -21,7 +21,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from configs.global_cfg import TARGET_RESAMPLE, DATASET_PATH, LABELS_PATH, EPOCH_LEN_MAX, EPOCH_LEN_MIN, DEMO_MAPS, PID_PREFIX_MAP
 
 CHNGRP_PICK = {
-    'EEG': ['C3-M2','C3-A2'],
+    'EEG': ['C3-M2','C3-A2','C4-M1'],
     'EOG': ['E1-M2','EOG-Diff','Left-A2'],
     'ECG': ['ECG'],
     'AIRFLOW': ['AIRFLOW'],
@@ -45,20 +45,7 @@ class Pretrain_Dataset(Dataset):
                 ):
 
         super().__init__() 
-        """
-        Args:
-            video_path : path to the h5 file
-            labels_path : path to the labels
-            signals_path : path to the signals
-            transforms : transforms to be applied on the frames in list format
-            mode (string) : 'subject' or 'epochs' or 'sliding_window' or 'frames_sampled'
-            data : h5 file object, frames : (epochs, num_frames_per_epoch, height, width), labels : (epochs)
-        
-        Returns:
-            frames : (num_frames_per_epoch, height, width) in tensor format
-            label : (1) in tensor format
-            subject_info : (subject_name, epoch) in tuple format
-        """                        
+                       
         self.data_root = data_root
         self.transforms = transforms                                       
         self.split = split      

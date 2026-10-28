@@ -24,7 +24,7 @@ gpus: [0,1]
 accumulate_grad_batches: 1
 num_experts: 4
 num_experts_per: 2
-pretrain_checkpoint: PTseq_p50_6mod_9ds_kissFix-final.ckpt  # PTseq_p50_6mod_6ds_CL5_5ds-epoch=00-train_loss=10.93.ckpt ## PTseq_p50_4mod_hier_2_2_lgonly_4ds_CL_koelo_full_night-final.ckpt  # p50_4mod_hier_2_2_lgonly_4ds_CL_koelo-final.ckpt # 
+pretrain_checkpoint: macro_micro.ckpt  # PTseq_p50_6mod_6ds_CL5_5ds-epoch=00-train_loss=10.93.ckpt ## PTseq_p50_4mod_hier_2_2_lgonly_4ds_CL_koelo_full_night-final.ckpt  # p50_4mod_hier_2_2_lgonly_4ds_CL_koelo-final.ckpt # 
 previous_run_id: null
 previous_checkpoint: null
 scheduler_name: CosineAnnealingLR

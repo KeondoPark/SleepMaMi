@@ -24,7 +24,7 @@ gpus: [0,1]
 accumulate_grad_batches: 1
 num_experts: 4
 num_experts_per: 2
-pretrain_checkpoint: p50_6mod_9ds_kissFix-final.ckpt #p50_6mod_6ds_CL5-final.ckpt #p50_6mod_hier_2_2_lgonly_5ds_CL_nonmix5-final.ckpt # p25_6mod_hier_2_2_4_lgonly_5ds_CL_nonmix6-final.ckpt
+pretrain_checkpoint: micro.ckpt #p50_6mod_6ds_CL5-final.ckpt #p50_6mod_hier_2_2_lgonly_5ds_CL_nonmix5-final.ckpt # p25_6mod_hier_2_2_4_lgonly_5ds_CL_nonmix6-final.ckpt
 previous_run_id: null
 previous_checkpoint: null
 scheduler_name: CosineAnnealingLR

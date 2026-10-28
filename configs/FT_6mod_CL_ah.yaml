@@ -20,11 +20,11 @@ batch_size_v: 1024
 proportion_t: 1.0
 proportion_v: 1.0
 optimizer_name: AdamW
-gpus: [0,1]
+gpus: [0]
 accumulate_grad_batches: 1
 num_experts: 4
 num_experts_per: 2
-pretrain_checkpoint: p50_6mod_9ds_kissFix-final.ckpt # p50_6mod_hier_2_2_lgonly_5ds_CL_nonmix2-final.ckpt # p25_6mod_hier_2_2_4_lgonly_5ds_CL_nonmix6-final.ckpt
+pretrain_checkpoint: micro.ckpt 
 previous_run_id: null
 previous_checkpoint: null
 scheduler_name: CosineAnnealingLR
@@ -34,3 +34,4 @@ modalities: [
 sig_len_target: 30
 full_finetune: False
 use_revin: True
+f1_class_index: 1

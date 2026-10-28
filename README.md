@@ -112,6 +112,11 @@ Notes:
   `load_npy_epoch_inputs` / `load_npy_full_night_inputs` helpers) can be
   imported and called directly from Python.
 
+## SDB segmentation changes (Updated at Oct-28 2026)
+The ICML paper reported Macro-F1 for SleepMaMi, but F1 of sleep disoredred breathing class for baselines. To make them consistent, we updated the arXiv paper to report F1 of sleep disordered breathing class for all models. The repository is also udpated accordingly.
+
+The updated SDB segmentation results are as following.
+![SDB segnentation](assets/SDB_Table_update_261028.png)
 
 ## BibTeX
 Please use the below bibtex when you reference our work!

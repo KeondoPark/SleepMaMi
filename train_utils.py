@@ -63,17 +63,21 @@ def get_datasets(datasets, all_configs, data_root, splits=['train']):
                 splits_set['test'].extend([('shhs1',f) for f in test_subjects])
             
         elif ds == 'kiss' or 'cfs' in ds or 'isruc' in ds or 'sof' in ds:
+            
+            ds_main = 'kiss' if ds in 'kiss' else 'cfs' if 'cfs' in ds else 'isruc' if 'isruc' in ds else 'sof'            
+            
+            
             if 'train' in splits:
                 train_subjects = get_splits_from_file(ds, all_configs, data_root, split='train')
-                splits_set['train'].extend([('kiss',f) for f in train_subjects])
+                splits_set['train'].extend([(ds_main,f) for f in train_subjects])
             
             if 'val' in splits:
                 val_subjects = get_splits_from_file(ds, all_configs, data_root, split='val')
-                splits_set['val'].extend([('kiss',f) for f in val_subjects])
+                splits_set['val'].extend([(ds_main,f) for f in val_subjects])
             
             if 'test' in splits:
                 test_subjects = get_splits_from_file(ds, all_configs, data_root, split='test')
-                splits_set['test'].extend([('kiss',f) for f in test_subjects])
+                splits_set['test'].extend([(ds_main,f) for f in test_subjects])
         elif ds in ['phy-tr', 'phy-te', 'mros1-val', 'mros1-te','mros2-val','mros2-te','mesa-val','mesa-te']:
             # sample_modality = all_configs.get('modalities', ['EEG'])[0]
             # sample_dir = os.path.join(data_root, DATASET_PATH[ds], sample_modality)

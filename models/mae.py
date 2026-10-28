@@ -40,7 +40,7 @@ class MultiMaskedAutoencoderConv1d(nn.Module):
                  embed_dim=embed_dim, depth=depth, num_heads=num_heads, specific_depth=specific_depth,
                  mlp_ratio=mlp_ratio, norm_layer=norm_layer,
                  modalities=self.modalities, num_experts=num_experts, num_experts_per=num_experts_per,
-                 mask_ratio=mask_ratio, pos_enc=pos_enc)
+                 mask_ratio=mask_ratio, pos_enc=pos_enc, use_shared=use_shared, use_moe=use_moe,)
 
         self.num_patches = self.encoder.num_patches                
         

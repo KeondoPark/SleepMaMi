@@ -179,6 +179,9 @@ class ConvMAE1d_Finetune(pl.LightningModule):
         self.patch_size = patch_size
         self.from_seq_pretrain = from_seq_pretrain
         self.full_night = full_night
+        self.f1_class_index = cfg.get('f1_class_index') if cfg is not None else None
+        if self.f1_class_index is not None and not 0 <= self.f1_class_index < num_classes:
+            raise ValueError(f"f1_class_index must be between 0 and {num_classes - 1}")
         
         kwargs = {}
         if model_name == 'classification_multi_full_night':
@@ -240,6 +243,10 @@ class ConvMAE1d_Finetune(pl.LightningModule):
                 },
                 prefix="val_",
             )
+            if self.f1_class_index is not None:
+                self.val_f1_class = F1Score(
+                    task="multiclass", num_classes=num_classes, average='none'
+                )
 
             self.test_metrics = MetricCollection(
                 {
@@ -251,6 +258,10 @@ class ConvMAE1d_Finetune(pl.LightningModule):
                 },
                 prefix="test_",
             )
+            if self.f1_class_index is not None:
+                self.test_f1_class = F1Score(
+                    task="multiclass", num_classes=num_classes, average='none'
+                )
             self.val_conf_matrix = ConfusionMatrix(task="multiclass", num_classes=num_classes)
             self.test_conf_matrix = ConfusionMatrix(task="multiclass", num_classes=num_classes)
         # Classification tasks
@@ -331,9 +342,18 @@ class ConvMAE1d_Finetune(pl.LightningModule):
             self.val_cindex.reset()
             self.val_auroc.reset()
         else:
-            self.log_dict(self.val_metrics.compute(), on_epoch=True, sync_dist=True)
+            val_metrics = self.val_metrics.compute()
+            self.log_dict(val_metrics, on_epoch=True, sync_dist=True)
+            if self.ft_task in CLASSIFICATION_TASKS and self.f1_class_index is not None:
+                self.log(
+                    f'val_f1_class_{self.f1_class_index}',
+                    self.val_f1_class.compute()[self.f1_class_index],
+                    on_step=False, on_epoch=True, sync_dist=True, prog_bar=True
+                )
             self.val_metrics.reset()            
             if self.ft_task in CLASSIFICATION_TASKS:
+                if self.f1_class_index is not None:
+                    self.val_f1_class.reset()
                 print("Validation Confusion Matrix:\n", self.val_conf_matrix.compute())
 
     def on_test_epoch_end(self):
@@ -351,8 +371,15 @@ class ConvMAE1d_Finetune(pl.LightningModule):
             self.test_cindex.reset()
             self.test_auroc.reset()
         else:
-            self.log_dict(self.test_metrics.compute(), on_epoch=True, sync_dist=True)            
-            if self.ft_task in CLASSIFICATION_TASKS:
+            test_metrics = self.test_metrics.compute()
+            self.log_dict(test_metrics, on_epoch=True, sync_dist=True)
+            if self.ft_task in CLASSIFICATION_TASKS and self.f1_class_index is not None:
+                self.log(
+                    f'test_f1_class_{self.f1_class_index}',
+                    self.test_f1_class.compute()[self.f1_class_index],
+                    on_step=False, on_epoch=True, sync_dist=True
+                )
+                self.test_f1_class.reset()
                 print("Test Confusion Matrix:\n", self.test_conf_matrix.compute())
 
         
@@ -389,7 +416,8 @@ class ConvMAE1d_Finetune(pl.LightningModule):
         
         elif mode == 'val': 
             self.val_metrics.update(pred_cls, labels)  
-            if self.ft_task in CLASSIFICATION_TASKS:
+            if self.ft_task in CLASSIFICATION_TASKS and self.f1_class_index is not None:
+                self.val_f1_class.update(pred_cls, labels)
                 self.val_conf_matrix.update(pred_cls, labels)              
                 self.log('val_loss', loss, on_step=True, on_epoch=True, sync_dist=True, prog_bar=True, batch_size=self.cfg['batch_size_v'])        
            
@@ -397,7 +425,8 @@ class ConvMAE1d_Finetune(pl.LightningModule):
         elif mode == 'test':
             # Log metrics
             self.test_metrics.update(pred_cls, labels)
-            if self.ft_task in CLASSIFICATION_TASKS:
+            if self.ft_task in CLASSIFICATION_TASKS and self.f1_class_index is not None:
+                self.test_f1_class.update(pred_cls, labels)
                 self.test_conf_matrix.update(pred_cls, labels)    
                 self.log('test_loss', loss, on_step=True, on_epoch=True, sync_dist=True, prog_bar=True, batch_size=self.cfg['batch_size_v'])        
 
@@ -619,8 +648,13 @@ def main():
     print("Number of test subjects: ", len(splits_set['test']))         
 
     if all_configs['pretrain_checkpoint']:
-        pretrain_exp_name = all_configs['pretrain_checkpoint'].split('-')[0]
-        pretrain_config = get_all_configs_from_yaml(os.path.join("experiments", pretrain_exp_name, "config.yaml"))        
+        pretrain_exp_name = all_configs['pretrain_checkpoint'].split('.')[0].split('-')[0]
+        pretrain_config_path = os.path.join("experiments", pretrain_exp_name, "config.yaml")
+        if os.path.exists(pretrain_config_path):
+            pretrain_config = get_all_configs_from_yaml(os.path.join("experiments", pretrain_exp_name, "config.yaml"))        
+        else:
+            pretrain_config = {}
+            print(f"Warning: Pretrain config file {pretrain_config_path} not found. Using default values for use_shared and use_moe.")
         use_shared = pretrain_config.get('use_shared', all_configs.get('use_shared', True))
         use_moe = pretrain_config.get('use_moe', all_configs.get('use_moe', True))
     else:        
@@ -670,7 +704,10 @@ def main():
             class_count_adj = np.zeros(2, dtype=np.int64)            
             class_count_adj[0] = class_count[0]
             class_count_adj[1] = np.sum(class_count[1:]) # Combine 1 and 2
-            class_weights = np.sum(class_count_adj)/class_count_adj
+            # class_weights = np.sum(class_count_adj)/class_count_adj
+            
+            # class_weights = np.maximum(np.emath.logn(2, np.sum(class_count_adj)/class_count_adj), 1.0)
+            class_weights = np.emath.logn(2, np.sum(class_count_adj)/class_count_adj) + 1.0
             print("Class weights:", class_weights)            
 
         
@@ -717,7 +754,10 @@ def main():
     if ft_task == 'diagnosis':
         main_metric = 'val_cindex'
     elif ft_task in CLASSIFICATION_TASKS:
-        main_metric = 'val_f1'
+        if 'f1_class_index' in all_configs:
+            main_metric = f"val_f1_class_{all_configs['f1_class_index']}"
+        else:
+            main_metric = 'val_f1'
     elif ft_task in REGRESSION_TASKS:
         main_metric = 'val_mae'        
     
@@ -726,7 +766,7 @@ def main():
         mode='max',
         save_top_k=1,
         dirpath=all_configs['ckpt_save_path'],
-        filename=all_configs['experiment_name'] + '-{epoch:02d}-{val_f1:.2f}',
+        filename=all_configs['experiment_name'] + f'-{{epoch:02d}}-{{{main_metric}:.2f}}',
         verbose=True
     )
     class SaveLastEpochCheckpoint(Callback):

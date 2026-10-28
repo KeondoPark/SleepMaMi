@@ -260,7 +260,7 @@ class ConvMAE1d_PretrainSeq(pl.LightningModule):
         
         if self.hparams.scheduler_name == 'CosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
-            max_steps = int(steps_per_epoch * self.hparams.num_epochs) + 1
+            max_steps = int(steps_per_epoch * self.cfg["num_epochs"] / len(self.cfg['gpus'])) + 1
             print("max steps", max_steps, steps_per_epoch, self.hparams.num_epochs)
             return {
                 "optimizer": optimizer,
@@ -272,7 +272,7 @@ class ConvMAE1d_PretrainSeq(pl.LightningModule):
             }
         elif self.hparams.scheduler_name == 'WarmupCosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
-            max_steps = steps_per_epoch * self.hparams.num_epochs
+            max_steps = int(steps_per_epoch * self.cfg["num_epochs"] / len(self.cfg['gpus'])) + 1
             warmup_steps = int(max_steps * 0.1)  # 10% of total steps for warmup
             
             scheduler = WarmupCosineAnnealingLR(
