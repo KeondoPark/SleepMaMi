@@ -332,6 +332,27 @@ class MoEBlockFlashAttn(nn.Module):
 
 
 
+def _nonoverlap_conv1d(conv, x):
+    """Equivalent to conv(x) when the conv is a non-overlapping patch projection
+    (kernel_size == stride, groups == 1, no padding/dilation).
+
+    Computed as an unfold + Linear instead of calling cuDNN. On sm90 (H100/H200)
+    the cuDNN bf16 Conv1d kernel returns wrong results for small in_channels with
+    kernel_size == stride (e.g. PatchEmbed.proj, Conv1d(1, 32, k=10, s=10), the first
+    layer of every modality encoder). sm80 (A100) is unaffected. Falls back to
+    conv(x) when the equivalence does not hold.
+    """
+    k = conv.kernel_size[0]
+    if conv.stride[0] != k or conv.groups != 1 or conv.padding[0] != 0 or conv.dilation[0] != 1:
+        return conv(x)
+    B, C, L = x.shape
+    n = L // k
+    # (B, C, L) -> (B, n, C*k) with the same (c, j) ordering as weight.view(out, C*k)
+    xs = x[:, :, :n * k].reshape(B, C, n, k).permute(0, 2, 1, 3).reshape(B, n, C * k)
+    y = F.linear(xs, conv.weight.reshape(conv.out_channels, C * k), conv.bias)
+    return y.transpose(1, 2)  # (B, out_channels, n)
+
+
 class PatchEmbed(nn.Module):
     """ Image to Patch Embedding
     """
@@ -363,19 +384,19 @@ class PatchEmbed(nn.Module):
         #     f"Input Signal length ({L}) doesn't match model ({self.sig_len})."
         
         x = x.permute(0, 2, 1) # (B, C, L)
-        x = self.proj(x)
+        x = _nonoverlap_conv1d(self.proj, x)
         x = x.permute(0, 2, 1) # (B, L, C)
 
         x = self.act(self.norm(x))        
 
         x = x.permute(0, 2, 1) # (B, C, L)
-        x = self.proj2(x)
+        x = _nonoverlap_conv1d(self.proj2, x)
         x = x.permute(0, 2, 1) # (B, L, C)
 
         x = self.act(self.norm2(x))        
 
         x = x.permute(0, 2, 1) # (B, C, L)
-        x = self.proj3(x)
+        x = _nonoverlap_conv1d(self.proj3, x)
         x = x.permute(0, 2, 1) # (B, L, C)
 
         x = self.act(self.norm3(x))
