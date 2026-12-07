@@ -8,7 +8,6 @@ from torch.utils.data import Dataset, DataLoader, RandomSampler, SequentialSampl
 import pandas as pd
 import matplotlib.pyplot as plt
 from collections import Counter, defaultdict
-import cv2
 from multiprocessing import Manager
 import random 
 from scipy.signal import find_peaks
@@ -73,6 +72,7 @@ class Pretrain_Dataset(Dataset):
         self.chn_grp_map = dict()
 
 
+        data_set = set(self.data_list)  # O(1) membership for the per-channel statistics below
         for dataset in self.datasets:
             for m in self.modalities:                
                 chn_grp_dir = os.path.join(self.data_root, DATASET_PATH[dataset], m)
@@ -89,7 +89,7 @@ class Pretrain_Dataset(Dataset):
                     self.sig_info_dict[f'{dataset}/{m}/{chn}'] = sig_info
                     sum_mu, sum_musq, cnt = 0.0, 0.0, 0.0
                     for k, v in sig_info['sig_info'].items():
-                        if (dataset, k) in self.data_list:
+                        if (dataset, k) in data_set:
                             start, end = v['pos']
                             mu, musq = v['stats']['sum'], v['stats']['sumsq']
                             sum_mu += mu
@@ -799,6 +799,40 @@ class Pretrain_Dataset_Wrapper(Dataset):
     def __getitem__(self, idx):
         return idx  # Just return the index
 
+class RepeatDataset(Dataset):
+    """
+    The wrapped dataset repeated `repeat` times (index i -> i % len(dataset)).
+    Used by the scaling study so that a data fraction keeps about the same number of
+    steps per epoch as 100%. Other attributes (e.g. reshuffle_full_night_index) are
+    forwarded to the wrapped dataset.
+    """
+    def __init__(self, dataset, repeat):
+        self.dataset = dataset
+        self.repeat = int(repeat)
+
+    def __len__(self):
+        return len(self.dataset) * self.repeat
+
+    def __getitem__(self, idx):
+        return self.dataset[idx % len(self.dataset)]
+
+    def __getattr__(self, name):
+        if name in ('dataset', 'repeat'):
+            raise AttributeError(name)
+        return getattr(self.dataset, name)
+
+
+def repeat_to_length(dataset, epoch_len):
+    """Wrap `dataset` in RepeatDataset so that its length is about `epoch_len` (no-op if None / already longer)."""
+    if not epoch_len or len(dataset) == 0:
+        return dataset
+    repeat = max(1, int(round(epoch_len / len(dataset))))
+    if repeat == 1:
+        return dataset
+    print(f"Repeating the dataset {repeat}x ({len(dataset)} -> {len(dataset) * repeat} samples, target {epoch_len})")
+    return RepeatDataset(dataset, repeat)
+
+
 # build loader with sample
 def build_loader(data_root,                     
                 data_list=None, 
@@ -819,6 +853,7 @@ def build_loader(data_root,
                 full_night=False,                
                 seq_truncate=False,
                 dual_views=False,
+                epoch_len=None,
                 ):
     """_summary_
 
@@ -848,6 +883,7 @@ def build_loader(data_root,
                                         )
       
         print("Dataset created")
+        dataset = repeat_to_length(dataset, epoch_len)
         loader = DataLoader(dataset, 
                             batch_size=batch_size,                             
                             num_workers=num_workers, 
@@ -931,6 +967,7 @@ def build_loader(data_root,
                                 prefetch_factor=2)
         elif sampler == 'distributed': 
             from torch.utils.data import DistributedSampler
+            dataset = repeat_to_length(dataset, epoch_len)
             # 2. Manually create the DistributedSampler with shuffle=False
             sampler = DistributedSampler(
                 dataset, 

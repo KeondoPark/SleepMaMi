@@ -4,6 +4,8 @@ import pickle
 import pandas as pd
 from torch.optim.lr_scheduler import _LRScheduler
 import math
+import zlib
+import numpy as np
 import torch
 from safetensors.torch import save_file
 from lifelines.utils import concordance_index
@@ -101,6 +103,87 @@ def get_datasets(datasets, all_configs, data_root, splits=['train']):
             # splits_set['train'].extend([(ds, f) for f in all_subjects])
 
     return splits_set
+
+
+
+# --------------------------------------------------------------------------- #
+# Scaling study: nested per-split data fractions and strict checkpoint loading
+# --------------------------------------------------------------------------- #
+def subsample_subjects(subjects, fraction, seed=0, key=''):
+    """
+    Keep `fraction` of `subjects` (at least 1), chosen with a fixed seed.
+    The selection is a prefix of one seeded permutation of the sorted subjects, so the
+    subsets are nested across fractions (1% c 10% c 30% c 100%) for the same seed / key.
+    The kept subjects are returned in their original (sorted) order.
+    """
+    subjects = sorted(subjects)
+    if fraction is None or fraction >= 1.0 or len(subjects) == 0:
+        return subjects
+    rng = np.random.RandomState((int(seed) * 1000003 + zlib.crc32(str(key).encode())) % (2 ** 32))
+    order = rng.permutation(len(subjects))
+    n = max(1, int(round(fraction * len(subjects))))
+    return [subjects[i] for i in sorted(order[:n])]
+
+
+def get_pretrain_datasets(datasets, all_configs, data_root):
+    """
+    Training subjects for pretraining (Micro or Macro): `get_datasets(..., splits=['train'])`
+    per config split, each subsampled to `data_fraction` (default 1.0) with `data_seed`
+    (default `seed`, else 0). Returns (splits_set, {split: (n_kept, n_total)}).
+    """
+    fraction = float(all_configs.get('data_fraction', 1.0))
+    seed = all_configs.get('data_seed', all_configs.get('seed', 0))
+    train, counts = [], {}
+    for ds in datasets:
+        subjects = get_datasets([ds], all_configs, data_root, splits=['train'])['train']
+        kept = subsample_subjects(subjects, fraction, seed=seed, key=ds)
+        counts[ds] = (len(kept), len(subjects))
+        train.extend(kept)
+    if fraction < 1.0:
+        print(f"data_fraction {fraction} (seed {seed}): subjects kept per split {counts}")
+    return {'train': train}, counts
+
+
+def load_checkpoint_strict(model, ckpt_path, allowed_missing=(), allowed_unexpected=(),
+                           map_location="cpu", verbose=True):
+    """
+    Load a checkpoint of another training stage into `model`; every key must match except
+    the declared ones (by prefix):
+      - `allowed_missing`: keys of `model` the checkpoint may lack (they keep their init values),
+      - `allowed_unexpected`: checkpoint keys `model` does not have (dropped).
+    Any other missing / unexpected key or a shape mismatch raises. `pos_embed` is always
+    kept from `model` (fixed table rebuilt at construction, as in main's loaders).
+    The Lightning `model.` prefix is stripped.
+    """
+    ckpt = torch.load(ckpt_path, map_location=map_location, weights_only=False)
+    src = ckpt["state_dict"] if isinstance(ckpt, dict) and "state_dict" in ckpt else ckpt
+    src = {(k[len("model."):] if k.startswith("model.") else k): v for k, v in src.items()}
+    target = model.state_dict()
+
+    def _allowed(k, prefixes):
+        return any(k.startswith(p) for p in prefixes)
+
+    missing = [k for k in target if k not in src and "pos_embed" not in k]
+    unexpected = [k for k in src if k not in target and "pos_embed" not in k]
+    bad_missing = [k for k in missing if not _allowed(k, allowed_missing)]
+    bad_unexpected = [k for k in unexpected if not _allowed(k, allowed_unexpected)]
+    bad_shape = [f"{k}: ckpt {tuple(src[k].shape)} vs model {tuple(target[k].shape)}"
+                 for k in target if k in src and "pos_embed" not in k and src[k].shape != target[k].shape]
+    if bad_missing or bad_unexpected or bad_shape:
+        raise RuntimeError(
+            f"Checkpoint {ckpt_path} does not match the model.\n"
+            f"  Missing keys not allowed ({len(bad_missing)}): {bad_missing[:20]}\n"
+            f"  Unexpected keys not allowed ({len(bad_unexpected)}): {bad_unexpected[:20]}\n"
+            f"  Shape mismatches ({len(bad_shape)}): {bad_shape[:20]}")
+
+    full_state_dict = dict(target)
+    full_state_dict.update({k: v for k, v in src.items() if k in target and "pos_embed" not in k})
+    model.load_state_dict(full_state_dict, strict=True)
+    if verbose:
+        print(f"[load_checkpoint_strict] Loaded {len(target) - len(missing)} tensors from {ckpt_path}; "
+              f"kept at init: {sorted(set(k.split('.')[0] for k in missing))}; "
+              f"dropped: {sorted(set(k.split('.')[0] for k in unexpected))}")
+    return missing, unexpected
 
 
 

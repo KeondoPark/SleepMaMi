@@ -3,17 +3,19 @@ from pytorch_lightning.loggers import WandbLogger
 import torch
 from torch.optim.lr_scheduler import  CosineAnnealingLR
 import os
+import math
 from pytorch_lightning.callbacks import ModelCheckpoint, Callback
 import numpy as np
 import data.data_loader as data_loader
 import yaml
 import models
+from models.factory import arch_kwargs, width_scaled_lr, inherit_size_keys
 
 
 import random
 import argparse
 from configs.global_cfg import TARGET_RESAMPLE, DATASET_PATH
-from train_utils import get_datasets, get_layer_decay_param_groups, WarmupCosineAnnealingLR
+from train_utils import get_datasets, get_pretrain_datasets, get_layer_decay_param_groups, WarmupCosineAnnealingLR, load_checkpoint_strict
 
 torch.manual_seed(42)
 torch.cuda.manual_seed(42)
@@ -28,6 +30,11 @@ from torch.optim.lr_scheduler import LambdaLR
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# Keys of the full-night model that a Micro pretraining checkpoint does not have (Macro-Encoder + heads)
+MACRO_ONLY_PREFIXES = ('proj.', 'sequence_encoder.', 'head.', 'demo_', 'contr_head.', 'dino_center', 'teacher_')
+# Keys of the Micro MAE that the full-night model does not use
+MICRO_PT_ONLY_PREFIXES = ('decoders.', 'decoder', 'mask_token', 'ctrst_pool.', 'cl_proj.')
+
 class PretrainDataModule(pl.LightningDataModule):
     def __init__(self,                    
                 data_root,                            
@@ -40,7 +47,8 @@ class PretrainDataModule(pl.LightningDataModule):
                 modalities=["EEG"],
                 sig_len_target=30,
                 seq_truncate=True,
-                dual_views=False
+                dual_views=False,
+                epoch_len=None
                 ):
         super().__init__()                        
         self.data_root = data_root
@@ -54,6 +62,7 @@ class PretrainDataModule(pl.LightningDataModule):
         self.sig_len_target = sig_len_target
         self.seq_truncate = seq_truncate
         self.dual_views = dual_views
+        self.epoch_len = epoch_len  # scaling study: repeat a data fraction to about this many samples per epoch
 
     def setup(self, stage=None):
         # Split data into train and validation sets
@@ -79,7 +88,8 @@ class PretrainDataModule(pl.LightningDataModule):
             split='train',
             num_classes=self.num_classes, modalities=self.modalities,
             sig_len_target=self.sig_len_target,
-            full_night=True, pretrain_macro=True, seq_truncate=self.seq_truncate, dual_views=self.dual_views)
+            full_night=True, pretrain_macro=True, seq_truncate=self.seq_truncate, dual_views=self.dual_views,
+            epoch_len=self.epoch_len)
 
         print("Train loader ready")
         print("Length of train_loader: ", len(self.train_loader))
@@ -133,6 +143,7 @@ class ConvMAE1d_PretrainSeq(pl.LightningModule):
         kwargs['bidi'] = False if kwargs['use_transformer'] else cfg.get('bidi', True)
         kwargs['simclr'] = self.simclr
         kwargs['dino'] = self.dino
+        kwargs.update(arch_kwargs(cfg, full_night=True))  # model size (micro_size / macro_size; default 'B')
 
         self.model = models.__dict__[model_name](modalities=self.modalities,
                                                         num_experts=self.num_experts,
@@ -208,35 +219,16 @@ class ConvMAE1d_PretrainSeq(pl.LightningModule):
         return loss
         
     def load_pretrained(self, ckpt):
-        # Load the pretrained model checkpoint
-        checkpoint = torch.load(ckpt, map_location=self.device, weights_only=False)
-        new_state_dict = {}
-        for k in self.model.state_dict().keys():
-            if 'pos_embed' in k:
-                print("Skipping key (pos_embed): ", k)
-                continue
-            if k in checkpoint['state_dict']:
-                # print("Matching key: ", k)   
-                new_state_dict[k] = checkpoint['state_dict'][k]         
-            else:
-                # print(f"Missing key (Only in the current model), tries to find model.{k}")
-                if f"model.{k}" in checkpoint['state_dict']:
-                    # print("Matching key, starts with 'model.' in the checkpoint, delete 'model. prefix': ", k)
-                    new_state_dict[k] = checkpoint['state_dict'][f"model.{k}"]  # Remove 'model.' prefix
-                else:
-                    print("Missing key (Only in the current model): ", k)
-                    
-        
-        for k in checkpoint['state_dict'].keys():
-            if  not (k.startswith('model.') and k[6:] in self.model.state_dict()) and not k in self.model.state_dict():                
-                print("Missing key (Only in the Checkpoint): ", k)
-        
-        msg = self.model.load_state_dict(new_state_dict, strict=False)
+        # Load the pretrained Micro-Encoder checkpoint. Strict: only the Macro modules may be missing
+        # and only the MAE-specific modules may be dropped (main loaded with strict=False).
+        load_checkpoint_strict(
+            self.model, ckpt, map_location=self.device,
+            allowed_missing=MACRO_ONLY_PREFIXES,
+            allowed_unexpected=MICRO_PT_ONLY_PREFIXES)
         # Initialize teacher weights for DINO if applicable
         if self.dino:
             self.model.init_teacher()
         print(f"Loaded pretrained model from {ckpt}")
-        print(msg)
 
     def configure_optimizers(self):
         # Base learning rate and weight decay
@@ -261,6 +253,8 @@ class ConvMAE1d_PretrainSeq(pl.LightningModule):
         if self.hparams.scheduler_name == 'CosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
             max_steps = int(steps_per_epoch * self.cfg["num_epochs"] / len(self.cfg['gpus'])) + 1
+            if self.cfg.get('max_steps'):
+                max_steps = int(self.cfg['max_steps'])  # step-fixed budget: the schedule spans max_steps
             print("max steps", max_steps, steps_per_epoch, self.hparams.num_epochs)
             return {
                 "optimizer": optimizer,
@@ -273,6 +267,9 @@ class ConvMAE1d_PretrainSeq(pl.LightningModule):
         elif self.hparams.scheduler_name == 'WarmupCosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
             max_steps = int(steps_per_epoch * self.cfg["num_epochs"] / len(self.cfg['gpus'])) + 1
+            if self.cfg.get('max_steps'):
+                max_steps = int(self.cfg['max_steps'])  # step-fixed budget: the schedule spans max_steps
+            print("scheduler steps", max_steps, "steps per epoch", steps_per_epoch)
             warmup_steps = int(max_steps * 0.1)  # 10% of total steps for warmup
             
             scheduler = WarmupCosineAnnealingLR(
@@ -310,6 +307,8 @@ def main():
     args = parser.parse_args()       
     
     all_configs = get_all_configs_from_yaml(os.path.join("configs", args.config + ".yaml"))
+    if 'seed' in all_configs:
+        pl.seed_everything(all_configs['seed'])
     print(all_configs)
 
 
@@ -328,7 +327,8 @@ def main():
 
     # Load data
     print("Loading Data")
-    splits_set = get_datasets(datasets, all_configs, data_root, splits=['train'])
+    # data_fraction (default 1.0): nested per-split subject subsets for the scaling study
+    splits_set, _ = get_pretrain_datasets(datasets, all_configs, data_root)
             
     print("Number of train subjects: ", len(splits_set['train']))
 
@@ -337,12 +337,19 @@ def main():
         pretrain_config = get_all_configs_from_yaml(os.path.join("experiments", pretrain_exp_name, "config.yaml"))        
         use_shared = pretrain_config.get('use_shared', all_configs.get('use_shared', True))
         use_moe = pretrain_config.get('use_moe', all_configs.get('use_moe', True))
+        inherit_size_keys(all_configs, pretrain_config)  # Micro size of the loaded checkpoint
     else:        
         use_shared = all_configs.get('use_shared', True)
         use_moe = all_configs.get('use_moe', True)
 
 
     sig_len_target = all_configs.get('sig_len_target', 60)
+    # Step-fixed budget (scaling study): train for max_steps optimizer steps; a data fraction is
+    # repeated so that an epoch has about max_steps / num_epochs steps, as at 100%.
+    max_steps = all_configs.get('max_steps')
+    world = len(all_configs['gpus'])
+    epoch_len = (math.ceil(max_steps / all_configs['num_epochs']) * all_configs['batch_size_t'] * world
+                 * all_configs['accumulate_grad_batches']) if max_steps else None
     data_module = PretrainDataModule(        
         data_root = all_configs['data_root'],
         transforms_t = None,
@@ -354,7 +361,8 @@ def main():
         modalities = all_configs['modalities'],
         sig_len_target = sig_len_target,
         seq_truncate = all_configs.get('seq_truncate', True),
-        dual_views = all_configs.get('simclr', False) or all_configs.get('dino', False)
+        dual_views = all_configs.get('simclr', False) or all_configs.get('dino', False),
+        epoch_len = epoch_len
         )
     
     print("Data Loaded")
@@ -372,7 +380,7 @@ def main():
         'use_moe': use_moe,
         'full_finetune': all_configs.get('full_finetune', False), 
         'optimizer_name': all_configs['optimizer_name'],
-        'lr': all_configs['lr'],
+        'lr': width_scaled_lr(all_configs, 'macro'),  # lr ~ 1/width relative to 'B' (= cfg['lr'] for 'B')
         'weight_decay': all_configs.get('weight_decay', 0.05),
         'scheduler_name': all_configs['scheduler_name'],
         'num_epochs': all_configs['num_epochs'],
@@ -439,7 +447,8 @@ def main():
 
     trainer = pl.Trainer(
         devices=all_configs['gpus'],
-        max_epochs=all_configs['num_epochs'],
+        max_epochs=-1 if max_steps else all_configs['num_epochs'],
+        max_steps=max_steps if max_steps else -1,
         accelerator='gpu',
         logger=wandb_logger,
         precision = 'bf16-mixed',
@@ -454,7 +463,8 @@ def main():
     else:
         trainer.fit(model, datamodule=data_module)
         
-    wandb_logger.experiment.finish()
+    if wandb_logger is not None:
+        wandb_logger.experiment.finish()
     
     
 if __name__ == '__main__':    

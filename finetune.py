@@ -16,7 +16,9 @@ import data.data_loader as data_loader
 import yaml
 
 import models
+from models.factory import arch_kwargs, inherit_size_keys
 from torchmetrics import MetricCollection
+import json
 
 import random
 import argparse
@@ -24,7 +26,7 @@ from configs.global_cfg import TARGET_RESAMPLE, DATASET_PATH, CLASSIFICATION_TAS
 import pickle
 from einops import rearrange
 import pandas as pd
-from train_utils import get_datasets, cox_ph_loss, CIndex, AUROC, get_layer_decay_param_groups, WarmupCosineAnnealingLR
+from train_utils import get_datasets, cox_ph_loss, CIndex, AUROC, get_layer_decay_param_groups, WarmupCosineAnnealingLR, load_checkpoint_strict
 
 torch.manual_seed(42)
 torch.cuda.manual_seed(42)
@@ -40,6 +42,12 @@ torch.backends.cudnn.allow_tf32 = False
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Strict checkpoint loading (main loaded with strict=False): keys the task model may lack in the
+# pretraining checkpoint (new heads) and pretraining-only keys that are dropped.
+FT_ALLOWED_MISSING = ('head.',)
+FT_ALLOWED_UNEXPECTED = ('decoders.', 'decoder', 'mask_token', 'ctrst_pool.', 'cl_proj.',
+                         'contr_head.', 'dino_center', 'teacher_', 'demo_')
 
 class FinetuneDataModule(pl.LightningDataModule):
     def __init__(self,                 
@@ -189,6 +197,10 @@ class ConvMAE1d_Finetune(pl.LightningModule):
                       'use_lstm': cfg.get('use_lstm', False),
                       'use_transformer': cfg.get('use_transformer', False),
                       'bidi': False if cfg.get('use_transformer', False) else cfg.get('bidi', True)}
+        if cfg is not None:
+            # model size (micro_size / macro_size; default 'B' = main's architecture)
+            kwargs.update(arch_kwargs(cfg, full_night=(model_name == 'classification_multi_full_night')))
+        self.val_history = []  # every epoch's val metrics (for the results JSON)
 
         self.model = models.__dict__[model_name](modalities=self.modalities,
                                                         num_experts=self.num_experts,
@@ -299,32 +311,19 @@ class ConvMAE1d_Finetune(pl.LightningModule):
                 
     
     def load_pretrained(self, ckpt):
-        # Load the pretrained model checkpoint
-        checkpoint = torch.load(ckpt, map_location=self.device, weights_only=False)
-        new_state_dict = {}
-        for k in self.model.state_dict().keys():            
-            if 'pos_embed' in k:
-                print("Skipping key (pos_embed): ", k)
-                continue
-            if k in checkpoint['state_dict']:
-                # print("Matching key: ", k)   
-                new_state_dict[k] = checkpoint['state_dict'][k]         
-            else:
-                # print(f"Missing key (Only in the current model), tries to find model.{k}")
-                if f"model.{k}" in checkpoint['state_dict']:
-                    # print("Matching key, starts with 'model.' in the checkpoint, delete 'model. prefix': ", k)
-                    new_state_dict[k] = checkpoint['state_dict'][f"model.{k}"]  # Remove 'model.' prefix
-                else:
-                    print("Missing key (Only in the current model): ", k)
-                    
-        
-        for k in checkpoint['state_dict'].keys():
-            if  not (k.startswith('model.') and k[6:] in self.model.state_dict()) and not k in self.model.state_dict():                
-                print("Missing key (Only in the Checkpoint): ", k)
-        
-        msg = self.model.load_state_dict(new_state_dict, strict=False)
+        # Load the pretrained checkpoint (strict: only the new task head may be missing)
+        allowed_missing = list(FT_ALLOWED_MISSING)
+        allowed_unexpected = list(FT_ALLOWED_UNEXPECTED)
+        if self.full_night:
+            if self.cfg.get('use_micro', False):
+                allowed_unexpected += ['proj.', 'sequence_encoder.']
+            elif not self.from_seq_pretrain:
+                # Micro checkpoint into the full-night model: the Macro-Encoder starts from init
+                allowed_missing += ['proj.', 'sequence_encoder.']
+        load_checkpoint_strict(self.model, ckpt, map_location=self.device,
+                               allowed_missing=tuple(allowed_missing),
+                               allowed_unexpected=tuple(allowed_unexpected))
         print(f"Loaded pretrained model from {ckpt}")
-        print(msg)
     
     def on_train_epoch_start(self):
         if self.ft_task != 'diagnosis':
@@ -344,6 +343,8 @@ class ConvMAE1d_Finetune(pl.LightningModule):
         else:
             val_metrics = self.val_metrics.compute()
             self.log_dict(val_metrics, on_epoch=True, sync_dist=True)
+            if not self.trainer.sanity_checking:
+                self.val_history.append({'epoch': int(self.current_epoch), **{k: float(v) for k, v in val_metrics.items()}})
             if self.ft_task in CLASSIFICATION_TASKS and self.f1_class_index is not None:
                 self.log(
                     f'val_f1_class_{self.f1_class_index}',
@@ -624,6 +625,8 @@ def main():
     args = parser.parse_args()   
 
     all_configs = get_all_configs_from_yaml(os.path.join("configs", args.config + ".yaml"))
+    if 'seed' in all_configs:
+        pl.seed_everything(all_configs['seed'])
     print(all_configs)    
 
     print("Starting Experiment: ", all_configs['experiment_name'])    
@@ -657,6 +660,7 @@ def main():
             print(f"Warning: Pretrain config file {pretrain_config_path} not found. Using default values for use_shared and use_moe.")
         use_shared = pretrain_config.get('use_shared', all_configs.get('use_shared', True))
         use_moe = pretrain_config.get('use_moe', all_configs.get('use_moe', True))
+        inherit_size_keys(all_configs, pretrain_config)  # model size of the loaded checkpoint
     else:        
         use_shared = all_configs.get('use_shared', True)
         use_moe = all_configs.get('use_moe', True)
@@ -816,9 +820,32 @@ def main():
     else:
         trainer.fit(model, datamodule=data_module)
     
-    trainer.test(ckpt_path="best", datamodule=data_module)
+    test_results = trainer.test(ckpt_path="best", datamodule=data_module)
+
+    # Results JSON (scaling study): best val epoch (selection metric) and the test metrics of that checkpoint
+    if all_configs.get('save_results_json', True) and trainer.global_rank == 0:
+        best_score = checkpoint_callback.best_model_score
+        best_val = None
+        if model.val_history and main_metric in model.val_history[0]:
+            best_val = max(model.val_history, key=lambda r: r[main_metric])
+        summary = {
+            'experiment_name': all_configs['experiment_name'],
+            'pretrain_checkpoint': all_configs['pretrain_checkpoint'],
+            'micro_size': all_configs.get('micro_size', 'B'),
+            'macro_size': all_configs.get('macro_size', 'B'),
+            'main_metric': main_metric,
+            'best_val': float(best_score) if best_score is not None else None,
+            'best_ckpt': checkpoint_callback.best_model_path,
+            'val': best_val,
+            'val_history': model.val_history,
+            'test': {k: float(v) for k, v in (test_results[0] if test_results else {}).items()},
+        }
+        os.makedirs(all_configs['results_save_path'], exist_ok=True)
+        with open(os.path.join(all_configs['results_save_path'], all_configs['experiment_name'] + '-results.json'), 'w') as f:
+            json.dump(summary, f, indent=2)
     
-    wandb_logger.experiment.finish()
+    if wandb_logger is not None:
+        wandb_logger.experiment.finish()
     
     
 if __name__ == '__main__':    

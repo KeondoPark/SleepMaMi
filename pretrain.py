@@ -4,13 +4,15 @@ import torch
 import torch.nn as nn
 from torch.optim.lr_scheduler import _LRScheduler, CosineAnnealingLR
 import os
+import math
 from pytorch_lightning.callbacks import ModelCheckpoint, Callback
 import numpy as np
 import data.data_loader as data_loader
 import yaml
 
 import models
-from train_utils import get_datasets, WarmupCosineAnnealingLR
+from models.factory import arch_kwargs, width_scaled_lr
+from train_utils import get_datasets, get_pretrain_datasets, WarmupCosineAnnealingLR
 
 import random
 import argparse
@@ -38,7 +40,8 @@ class PretrainDataModule(pl.LightningDataModule):
                 num_classes=5, 
                 splits_set=None,
                 modalities=["EEG"],
-                sig_len_target=60
+                sig_len_target=60,
+                epoch_len=None
                 ):
         super().__init__()                        
         self.data_root = data_root
@@ -50,6 +53,7 @@ class PretrainDataModule(pl.LightningDataModule):
         self.splits_set = splits_set        
         self.modalities = modalities
         self.sig_len_target = sig_len_target
+        self.epoch_len = epoch_len  # scaling study: repeat a data fraction to about this many samples per epoch
 
     def setup(self, stage=None):
 
@@ -65,7 +69,8 @@ class PretrainDataModule(pl.LightningDataModule):
             num_workers=self.num_workers, proportion=self.proportion_t,
             split='train', pretrain_micro=True,
             num_classes=self.num_classes, modalities=self.modalities,
-            sig_len_target=self.sig_len_target
+            sig_len_target=self.sig_len_target,
+            epoch_len=self.epoch_len
         ) 
 
         print("Loaders are ready")
@@ -95,6 +100,9 @@ class ConvMAE1d_Pretrain(pl.LightningModule):
         self.loss_weights = self.cfg["loss_weights"]
         
         kwargs = {'mask_ratio': cfg.get('mask_ratio', 0.5)}
+        kwargs.update(arch_kwargs(cfg))  # model size (micro_size / micro_arch; default 'B' = main's architecture)
+        self.lr = width_scaled_lr(cfg, 'micro')  # lr ~ 1/width relative to 'B' (= cfg['lr'] for 'B')
+        print(f"Micro size: {cfg.get('micro_size', 'B')}, lr: {self.lr}")
 
         self.model = models.__dict__[self.cfg["model_name"]](modalities=self.modalities,
                                                         num_experts=self.num_experts,
@@ -157,13 +165,15 @@ class ConvMAE1d_Pretrain(pl.LightningModule):
         
         weight_decay = float(self.cfg["weight_decay"]) if hasattr(self.cfg, 'weight_decay') else 0.05        
         optimizer = getattr(torch.optim, self.cfg["optimizer_name"])(
-            filter(lambda p: p.requires_grad, self.parameters()), lr=self.cfg["lr"], weight_decay=weight_decay
+            filter(lambda p: p.requires_grad, self.parameters()), lr=self.lr, weight_decay=weight_decay
             # self.parameters(), lr=self.hparams.lr
         )
 
         if self.cfg["scheduler_name"] == 'CosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
             max_steps = int(steps_per_epoch * self.cfg["num_epochs"] / len(self.cfg["gpus"])) + 1
+            if self.cfg.get('max_steps'):
+                max_steps = int(self.cfg['max_steps'])  # step-fixed budget: the schedule spans max_steps
             
             return{
                 "optimizer": optimizer,
@@ -177,6 +187,8 @@ class ConvMAE1d_Pretrain(pl.LightningModule):
         elif self.hparams.scheduler_name == 'WarmupCosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
             max_steps = int(steps_per_epoch * self.cfg["num_epochs"] / len(self.cfg['gpus'])) + 1
+            if self.cfg.get('max_steps'):
+                max_steps = int(self.cfg['max_steps'])  # step-fixed budget: the schedule spans max_steps
             warmup_steps = int(max_steps * 0.1)  # 10% of total steps for warmup
             
             scheduler = WarmupCosineAnnealingLR(
@@ -214,6 +226,8 @@ def main():
     args = parser.parse_args()       
     
     all_configs = get_all_configs_from_yaml(os.path.join("configs", args.config + ".yaml"))
+    if 'seed' in all_configs:
+        pl.seed_everything(all_configs['seed'])
     print(all_configs)
 
     print("Starting Experiment: ", all_configs['experiment_name'])    
@@ -230,7 +244,8 @@ def main():
 
     # Load data
     print("Loading Data")
-    splits_set = get_datasets(datasets, all_configs, data_root, splits=['train'])
+    # data_fraction (default 1.0): nested per-split subject subsets for the scaling study
+    splits_set, _ = get_pretrain_datasets(datasets, all_configs, data_root)
     
     print("Number of train subjects: ", len(splits_set['train']))
     # pd.DataFrame(splits_set['train']).to_csv('train_subjects.csv', index=False, header=False)
@@ -245,6 +260,13 @@ def main():
     all_configs['loss'] = all_configs.get('loss', 'MSE')
 
 
+    # Step-fixed budget (scaling study): train for max_steps optimizer steps; a data fraction is
+    # repeated so that an epoch has about max_steps / num_epochs steps, as at 100%.
+    max_steps = all_configs.get('max_steps')
+    world = len(all_configs['gpus'])
+    epoch_len = (math.ceil(max_steps / all_configs['num_epochs']) * all_configs['batch_size_t'] * world
+                 * all_configs['accumulate_grad_batches']) if max_steps else None
+
     data_module = PretrainDataModule(        
         data_root = all_configs['data_root'],
         transforms_t = None,
@@ -254,7 +276,8 @@ def main():
         num_classes = all_configs['num_classes'],
         splits_set = splits_set,        
         modalities = all_configs['modalities'],
-        sig_len_target = all_configs['sig_len_target']
+        sig_len_target = all_configs['sig_len_target'],
+        epoch_len = epoch_len
         )
     
     print("Data Loaded")
@@ -281,8 +304,8 @@ def main():
     checkpoint_callback = ModelCheckpoint(
         dirpath=all_configs['ckpt_save_path'],
         filename=all_configs['experiment_name'] + '-{step:05d}-{train_loss:.2f}',
-        every_n_train_steps=5000,  # Save every 5000 steps
-        save_top_k=-1,            # Set to -1 to keep all checkpoints, or 1 for only the latest
+        every_n_train_steps=all_configs.get('ckpt_every_n_steps', 5000),  # Save every 5000 steps
+        save_top_k=all_configs.get('ckpt_keep', -1),            # Set to -1 to keep all checkpoints, or 1 for only the latest
     )
     
     class SaveLastEpochCheckpoint(Callback):
@@ -316,7 +339,8 @@ def main():
 
     trainer = pl.Trainer(
         devices=all_configs['gpus'],
-        max_epochs=all_configs['num_epochs'],
+        max_epochs=-1 if max_steps else all_configs['num_epochs'],
+        max_steps=max_steps if max_steps else -1,
         accelerator='gpu',
         logger=wandb_logger,
         precision = 'bf16-mixed',
@@ -331,7 +355,8 @@ def main():
     else:
         trainer.fit(model, datamodule=data_module)
         
-    wandb_logger.experiment.finish()
+    if wandb_logger is not None:
+        wandb_logger.experiment.finish()
     
     
 if __name__ == '__main__':    
