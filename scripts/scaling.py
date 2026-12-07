@@ -221,6 +221,7 @@ def main():
     ap.add_argument('--ckpt_every', type=int, default=10000, help='periodic Micro checkpoint (resume) every N steps')
     ap.add_argument('--master_port', type=int, default=29588)
     ap.add_argument('--dry_run', action='store_true')
+    ap.add_argument('--smoke', action='store_true', help='end-to-end smoke test (tiny budgets, experiments/scaling_smoke)')
     ap.add_argument('--collect', action='store_true', help='only collect the results JSONs')
     args = ap.parse_args()
     os.chdir(ROOT)
@@ -232,7 +233,21 @@ def main():
 
     macro_bs = load_yaml(os.path.join(ROOT, 'configs', 'PTseq_6mod_CL_full_night.yaml'))['batch_size_t']
     b = budget(census(), args.micro_bs, macro_bs, len(args.gpus))
+    if args.smoke:
+        # end-to-end smoke test: tiny budgets, separate output dirs
+        global EXP_SUB, EXP_DIR, CFG_DIR, LOG_DIR
+        EXP_SUB = 'scaling_smoke'
+        EXP_DIR, CFG_DIR = os.path.join(ROOT, 'experiments', EXP_SUB), os.path.join(ROOT, 'configs', EXP_SUB)
+        LOG_DIR = os.path.join(EXP_DIR, 'logs')
+        b = dict(b, micro_max_steps=60, macro_max_steps=12)
     names, cfgs = write_configs(args, b)
+    if args.smoke:
+        cfgs['micro']['ckpt_every_n_steps'] = 25
+        for s in ('fnprobe', 'mprobe'):
+            cfgs[s].update(num_epochs=2, limit_train_batches=20, limit_val_batches=3, limit_test_batches=5)
+        for s, c in cfgs.items():
+            with open(os.path.join(CFG_DIR, names[s] + '.yaml'), 'w') as f:
+                yaml.safe_dump(c, f, sort_keys=False)
     print(f'{run_name(args.size, args.fraction, args.seed)}: budget {b}', flush=True)
 
     ok = True
@@ -249,7 +264,8 @@ def main():
             ok = False
             continue
         ok &= run_stage(stage, names[stage], cfgs[stage], args)
-    collect()
+    if not args.smoke:
+        collect()
     sys.exit(0 if ok else 1)
 
 

@@ -813,6 +813,10 @@ def main():
         accumulate_grad_batches=all_configs['accumulate_grad_batches'],
         num_sanity_val_steps=1,
         check_val_every_n_epoch=1,
+        # smoke tests only (default: full epochs)
+        limit_train_batches=all_configs.get('limit_train_batches', 1.0),
+        limit_val_batches=all_configs.get('limit_val_batches', 1.0),
+        limit_test_batches=all_configs.get('limit_test_batches', 1.0),
     )
     
     if all_configs['previous_checkpoint']:

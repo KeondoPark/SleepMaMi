@@ -14,7 +14,7 @@ import scripts.scaling as sc
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--size', required=True)
-ap.add_argument('--stage', required=True, choices=['micro', 'macro'])
+ap.add_argument('--stage', required=True, choices=['micro', 'macro', 'fnprobe', 'mprobe'])
 ap.add_argument('--minutes', type=float, default=12)
 ap.add_argument('--micro_bs', type=int, default=128)
 ap.add_argument('--workers', type=int, default=None)
@@ -29,21 +29,26 @@ args = argparse.Namespace(size=a.size, fraction=100, seed=0, gpus=[0, 1], micro_
 b = sc.budget(sc.json.load(open(os.path.join(sc.ROOT, 'experiments/scaling/data_census.json'))), a.micro_bs, 40, 2)
 names, cfgs = sc.write_configs(args, b)
 name = names[a.stage]
-if a.stage == 'macro':
-    # random Micro checkpoint of this size
+def random_ckpt(stage):
+    """Randomly initialised checkpoint + config of an upstream stage (speed does not depend on the weights)."""
     import torch
     sys.argv = ['x']
-    from scripts.test_scaling import build_micro_module
-    ck = os.path.join(sc.EXP_DIR, f'{names["micro"]}-final.ckpt')
+    from scripts.test_scaling import build_micro_module, build_macro_module
+    ck = os.path.join(sc.EXP_DIR, f'{names[stage]}-final.ckpt')
     if not os.path.exists(ck):
-        torch.save({'state_dict': build_micro_module(a.size).state_dict()}, ck)
-    with open(os.path.join(sc.EXP_DIR, names['micro'], 'config.yaml') if os.path.isdir(os.path.join(sc.EXP_DIR, names['micro'])) else os.devnull, 'a'):
-        pass
-    os.makedirs(os.path.join(sc.EXP_DIR, names['micro']), exist_ok=True)
-    with open(os.path.join(sc.EXP_DIR, names['micro'], 'config.yaml'), 'w') as f:
-        yaml.safe_dump(cfgs['micro'], f)
-script = 'pretrain.py' if a.stage == 'micro' else 'pretrain_seq.py'
-log = os.path.join(sc.EXP_DIR, f'{name}_w{a.workers}.log')
+        mod = build_micro_module(a.size) if stage == 'micro' else build_macro_module(a.size)
+        torch.save({'state_dict': mod.state_dict()}, ck)
+    os.makedirs(os.path.join(sc.EXP_DIR, names[stage]), exist_ok=True)
+    with open(os.path.join(sc.EXP_DIR, names[stage], 'config.yaml'), 'w') as f:
+        yaml.safe_dump(cfgs[stage], f)
+
+
+if a.stage in ('macro', 'mprobe'):
+    random_ckpt('micro')
+if a.stage == 'fnprobe':
+    random_ckpt('macro')
+script = {'micro': 'pretrain.py', 'macro': 'pretrain_seq.py', 'fnprobe': 'finetune.py', 'mprobe': 'finetune.py'}[a.stage]
+log = os.path.join(sc.EXP_DIR, f'{name}_w{a.workers}_bs{a.micro_bs}.log')
 env = dict(os.environ, WANDB_MODE='offline', MASTER_PORT='29588')
 t0 = time.time()
 with open(log, 'w') as f:
