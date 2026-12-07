@@ -15,8 +15,8 @@ DATASET_PATH = {
     'mros1-te': 'mros1_te',
     'mros2-val': 'mros2_val',
     'mros2-te': 'mros2_te',
-    'mesa-val': 'mesa_val',
-    'mesa-te': 'mesa_te',
+    'mesa-val': 'mesa/mmap_signals_MAE_processed/val',  # main: 'mesa_val' (-> mesa/mmap_wav2sleep/val: no SaO2, overlaps the mesa train split)
+    'mesa-te': 'mesa/mmap_signals_MAE_processed/test',  # main: 'mesa_te' (-> mesa/mmap_wav2sleep/test: no SaO2)
     'isruc_sg1': 'isruc_all/mmap_signals_MAE_processed',
     'isruc_sg1_1': 'isruc_all/mmap_signals_MAE_processed_train1',
     'isruc_sg1_5': 'isruc_all/mmap_signals_MAE_processed_train5',

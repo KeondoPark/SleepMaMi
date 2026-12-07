@@ -20,4 +20,5 @@ Notebooks/
 embeddings/
 figures/
 ft_results/
-checkpoints/
+checkpoints/configs/scaling/
+configs/scaling_timing/

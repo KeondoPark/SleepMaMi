@@ -113,11 +113,18 @@ class MultiMaskedAutoencoderConv1d(nn.Module):
         sq_distances = sq_distances + torch.eye(x.shape[0], device=x.device) * 1e10
 
         if ys is not None:
-            for y in ys:
-                y = F.normalize(y, p=2, dim=-1)
-                y_distance = (x - y).pow(2).sum(dim=-1, keepdim=True)  # (N, 1)
-                y_distance = torch.clamp(y_distance, min=eps, max=4.0)
-                sq_distances = torch.cat([sq_distances, y_distance], dim=1)  # (N, N + len(ys))
+            if torch.is_tensor(ys):
+                # ys: (K, D). Distance from every x to every row of ys, in one matmul
+                # (same values as looping over the rows of ys, without O(K) concatenations; ported from v1.5).
+                y = F.normalize(ys, p=2, dim=-1)
+                y_distance = torch.clamp(2 - 2 * torch.matmul(x, y.t()), min=eps, max=4.0)  # (N, K)
+                sq_distances = torch.cat([sq_distances, y_distance], dim=1)  # (N, N + K)
+            else:
+                for y in ys:
+                    y = F.normalize(y, p=2, dim=-1)
+                    y_distance = (x - y).pow(2).sum(dim=-1, keepdim=True)  # (N, 1)
+                    y_distance = torch.clamp(y_distance, min=eps, max=4.0)
+                    sq_distances = torch.cat([sq_distances, y_distance], dim=1)  # (N, N + len(ys))
         
         # Find minimum distance for each sample (nearest neighbor)
         min_sq_distances, _ = torch.min(sq_distances, dim=1)  # (N,)
