@@ -113,7 +113,8 @@ def write_configs(args, b):
     c = load_yaml(os.path.join(ROOT, 'configs', 'PTseq_6mod_CL_full_night.yaml'))
     common_keys(c, args, names['macro'])
     c.update(datasets=PT_SPLITS, num_epochs=MACRO_EPOCHS_100, pretrain_checkpoint=f'{EXP_SUB}/{names["micro"]}-final.ckpt',
-             data_fraction=frac, data_seed=args.seed, max_steps=b['macro_max_steps'], project_name='SleepMaMi_scaling')
+             data_fraction=frac, data_seed=args.seed, max_steps=b['macro_max_steps'], project_name='SleepMaMi_scaling',
+             sched_as_main=True)  # main's Macro LR schedule length, kept on purpose (user decision 2026-12-07)
     if args.macro_workers:
         c['num_workers'] = args.macro_workers
     cfgs['macro'] = c
@@ -214,9 +215,9 @@ def main():
     ap.add_argument('--seed', type=int, default=0, help='data-subset seed; training seed = 42 + seed')
     ap.add_argument('--stages', nargs='+', default=STAGES, choices=STAGES)
     ap.add_argument('--gpus', type=int, nargs='+', default=[0, 1])
-    ap.add_argument('--micro_bs', type=int, default=128, help="Micro batch per GPU (main's PT_6mod_9ds_CL: 128)")
+    ap.add_argument('--micro_bs', type=int, default=512, help="Micro batch per GPU (paper: 512; main's PT_6mod_9ds_CL: 128)")
     ap.add_argument('--micro_lr', type=float, default=None, help="Micro LR for size B (default main's 5e-4)")
-    ap.add_argument('--micro_workers', type=int, default=None, help="DataLoader workers per GPU for Micro pretraining (main: 6)")
+    ap.add_argument('--micro_workers', type=int, default=16, help="DataLoader workers per GPU for Micro pretraining (main: 6; 16 for batch 512)")
     ap.add_argument('--macro_workers', type=int, default=None, help="DataLoader workers per GPU for Macro pretraining (main: 8)")
     ap.add_argument('--ckpt_every', type=int, default=10000, help='periodic Micro checkpoint (resume) every N steps')
     ap.add_argument('--master_port', type=int, default=29588)

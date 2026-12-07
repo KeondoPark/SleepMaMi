@@ -253,8 +253,10 @@ class ConvMAE1d_PretrainSeq(pl.LightningModule):
         if self.hparams.scheduler_name == 'CosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
             max_steps = int(steps_per_epoch * self.cfg["num_epochs"] / len(self.cfg['gpus'])) + 1
-            if self.cfg.get('max_steps'):
+            if self.cfg.get('max_steps') and not self.cfg.get('sched_as_main', False):
                 max_steps = int(self.cfg['max_steps'])  # step-fixed budget: the schedule spans max_steps
+            # sched_as_main: keep main's schedule length (steps_per_epoch * num_epochs / num_gpus + 1), as decided for the
+            # scaling study; it ends about halfway through Macro training
             print("max steps", max_steps, steps_per_epoch, self.hparams.num_epochs)
             return {
                 "optimizer": optimizer,
@@ -267,8 +269,10 @@ class ConvMAE1d_PretrainSeq(pl.LightningModule):
         elif self.hparams.scheduler_name == 'WarmupCosineAnnealingLR':
             steps_per_epoch = len(self.trainer.datamodule.train_dataloader())
             max_steps = int(steps_per_epoch * self.cfg["num_epochs"] / len(self.cfg['gpus'])) + 1
-            if self.cfg.get('max_steps'):
+            if self.cfg.get('max_steps') and not self.cfg.get('sched_as_main', False):
                 max_steps = int(self.cfg['max_steps'])  # step-fixed budget: the schedule spans max_steps
+            # sched_as_main: keep main's schedule length (steps_per_epoch * num_epochs / num_gpus + 1), as decided for the
+            # scaling study; it ends about halfway through Macro training
             print("scheduler steps", max_steps, "steps per epoch", steps_per_epoch)
             warmup_steps = int(max_steps * 0.1)  # 10% of total steps for warmup
             
