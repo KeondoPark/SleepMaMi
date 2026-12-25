@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Scaling study queue: 4 sizes x 4 data fractions (seed 0), run one after the other on GPUs 0,1.
-# Order (fraction first): 100% (B, XS, S, L), then 10%, then 1%, then 30% (B, XS, S, L in each block).
+# Scaling study queue: 3 sizes x 4 data fractions (seed 0), run one after the other on GPUs 0,1.
+# Order (fraction first): 100% (B, S, L), then 10%, then 1%, then 30% (B, S, L in each block).
 # B-100% is normally launched first on its own (scripts/scaling_B100.sh); every stage whose output
 # exists is skipped, so its finished stages are not re-run here. A failed combination is logged and
 # the queue continues with the next one.
@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 mkdir -p experiments/scaling/logs
 PY=/opt/conda/envs/sleepmami/bin/python
 for FRAC in 100 10 1 30; do
-  for SIZE in B XS S L; do
+  for SIZE in B S L; do
     echo "[$(date '+%F %T')] start ${SIZE} ${FRAC}%"
     if $PY scripts/scaling.py --size "$SIZE" --fraction "$FRAC" --seed 0 --gpus 0 1; then
       echo "[$(date '+%F %T')] done ${SIZE} ${FRAC}%"

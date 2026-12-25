@@ -10,7 +10,7 @@ and collects all results into experiments/scaling/results_summary.json.
 
     WANDB_MODE=offline python scripts/scaling.py --size B --fraction 100 --seed 0
     python scripts/scaling.py --collect          # only collect the results
-    python scripts/scaling.py --size XS --fraction 1 --dry_run   # write configs, print the plan
+    python scripts/scaling.py --size S --fraction 1 --dry_run   # write configs, print the plan
 
 Budget: every fraction trains for the optimizer steps of 100% data (Micro 3 epochs, Macro 4 epochs at 100%,
 counted from experiments/scaling/data_census.json); the LR schedule spans those steps, smaller fractions
@@ -38,7 +38,7 @@ CENSUS = os.path.join(EXP_DIR, 'data_census.json')
 
 PT_SPLITS = ['shhs1', 'shhs2', 'kiss', 'kvss', 'mesa', 'mesa-val', 'mesa-te', 'mros1', 'mros1-val', 'mros1-te',
              'mros2', 'mros2-val', 'mros2-te']
-SIZES = ['XS', 'S', 'B', 'L']
+SIZES = ['S', 'B', 'L']
 FRACTIONS = [1, 10, 30, 100]          # percent
 MICRO_EPOCHS_100 = 3
 MACRO_EPOCHS_100 = 4
@@ -89,6 +89,7 @@ def common_keys(cfg, args, name):
         micro_size=args.size, macro_size=args.size,
         gpus=args.gpus, seed=42 + args.seed,                 # seed 0 -> main's global seed 42
         previous_run_id=None, previous_checkpoint=None,
+        final_ckpt_name=None,                                # keep <name>-final.ckpt (main configs set micro.ckpt / macro_micro.ckpt)
     )
     return cfg
 

@@ -26,7 +26,7 @@ from configs.global_cfg import TARGET_RESAMPLE, DATASET_PATH, CLASSIFICATION_TAS
 import pickle
 from einops import rearrange
 import pandas as pd
-from train_utils import get_datasets, cox_ph_loss, CIndex, AUROC, get_layer_decay_param_groups, WarmupCosineAnnealingLR, load_checkpoint_strict
+from train_utils import get_datasets, cox_ph_loss, CIndex, AUROC, get_layer_decay_param_groups, WarmupCosineAnnealingLR, load_checkpoint_strict, checkpoint_exp_name
 
 torch.manual_seed(42)
 torch.cuda.manual_seed(42)
@@ -651,7 +651,7 @@ def main():
     print("Number of test subjects: ", len(splits_set['test']))         
 
     if all_configs['pretrain_checkpoint']:
-        pretrain_exp_name = all_configs['pretrain_checkpoint'].split('.')[0].split('-')[0]
+        pretrain_exp_name = checkpoint_exp_name(all_configs['pretrain_checkpoint'])
         pretrain_config_path = os.path.join("experiments", pretrain_exp_name, "config.yaml")
         if os.path.exists(pretrain_config_path):
             pretrain_config = get_all_configs_from_yaml(os.path.join("experiments", pretrain_exp_name, "config.yaml"))        

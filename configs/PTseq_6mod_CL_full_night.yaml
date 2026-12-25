@@ -5,6 +5,7 @@ datasets: ['shhs1','shhs2','kiss','kvss','mesa','mesa-val','mesa-te','mros1','mr
 config_save_path: experiments
 results_save_path: experiments
 ckpt_save_path: experiments
+final_ckpt_name: macro_micro.ckpt  # final checkpoint name in ckpt_save_path (default <experiment_name>-final.ckpt); read by FT_6mod_CL_full_night
 model_name: classification_multi_full_night
 patch_size: 50
 num_classes: 5

@@ -46,18 +46,38 @@ import torch
 
 import models
 from configs.global_cfg import TARGET_RESAMPLE
+from models.factory import arch_kwargs, MICRO_SIZES
 from models.utils import flip_padded_sequences
 
 
 # Default 6-modality setup used throughout the paper.
 DEFAULT_MODALITIES = ["EEG", "EOG", "ECG", "RESP", "EMG", "SaO2"]
 
+# Model sizes (presets in models/factory.py). 'B' is the main SleepMaMi configuration;
+# S / L are the scaling-study models.
+MODEL_SIZES = list(MICRO_SIZES)
+
+
+def default_checkpoint(task, size="B"):
+    """Released checkpoint for `task` / `size`: B uses the main release (checkpoints/<task>.safetensors);
+    S / L use the scaling-study release, which has the pretrained encoders only (no sleep-staging head)."""
+    if size == "B":
+        return os.path.join("checkpoints", f"{task}.safetensors")
+    if task == "sleep_staging":
+        raise SystemExit(f"No finetuned sleep_staging checkpoint is released for size {size}; "
+                         "pass --checkpoint with your own finetuned checkpoint.")
+    # one file per size holds both encoders (the Micro-Encoder is frozen during Macro pretraining)
+    return os.path.join("checkpoints", f"sleepmami_{size}_macro_micro.safetensors")
+
 
 # --------------------------------------------------------------------------- #
 # Checkpoint loading
 # --------------------------------------------------------------------------- #
 def _load_state_dict(ckpt_path, map_location="cpu"):
-    """Return the raw parameter dict from a Lightning or plain checkpoint."""
+    """Return the raw parameter dict from a .safetensors, Lightning or plain checkpoint."""
+    if str(ckpt_path).endswith(".safetensors"):
+        from safetensors.torch import load_file
+        return load_file(ckpt_path, device=str(map_location))
     ckpt = torch.load(ckpt_path, map_location=map_location, weights_only=False)
     if isinstance(ckpt, dict) and "state_dict" in ckpt:
         return ckpt["state_dict"]
@@ -102,9 +122,10 @@ def load_weights(model, ckpt_path, device="cpu", verbose=True):
 # --------------------------------------------------------------------------- #
 def build_micro_model(modalities=DEFAULT_MODALITIES, sig_len_target=30,
                       patch_size=50, num_experts=4, num_experts_per=2,
-                      num_classes=5, use_revin=True):
+                      num_classes=5, use_revin=True, size="B"):
     """ClassificationMultiConv1d — epoch-level Micro-Encoder (`classification_multi`)."""
     return models.classification_multi(
+        **arch_kwargs({"micro_size": size}),
         modalities=modalities,
         sig_len=sig_len_target * TARGET_RESAMPLE,
         patch_size=patch_size,
@@ -122,9 +143,10 @@ def build_full_night_model(modalities=DEFAULT_MODALITIES, sig_len_target=30,
                            patch_size=50, num_experts=4, num_experts_per=2,
                            num_classes=5, use_revin=True,
                            use_micro=False, use_lstm=False, use_transformer=False,
-                           bidi=True):
+                           bidi=True, size="B"):
     """ClassificationMultiConv1dMamba — full-night model (`classification_multi_full_night`)."""
     return models.classification_multi_full_night(
+        **arch_kwargs({"micro_size": size, "macro_size": size}, full_night=True),
         modalities=modalities,
         sig_len=sig_len_target * TARGET_RESAMPLE,
         patch_size=patch_size,
@@ -327,7 +349,12 @@ def _parse_args():
     p.add_argument("--task", required=True,
                    choices=["micro", "macro_micro", "sleep_staging"],
                    help="Which inference to run.")
-    p.add_argument("--checkpoint", required=True, help="Path to a .ckpt file.")
+    p.add_argument("--checkpoint", default=None,
+                   help="Path to a .safetensors or .ckpt file. Default: the released checkpoint for "
+                        "--task / --size (B: checkpoints/<task>.safetensors; S / L: "
+                        "checkpoints/sleepmami_<size>_macro_micro.safetensors).")
+    p.add_argument("--size", default="B", choices=MODEL_SIZES,
+                   help="Model size of the checkpoint (B: main model; S / L: scaling-study models).")
     # Per-modality .npy files (full night, shape (N, sig_len)).
     p.add_argument("--npy_dir", default=None,
                    help="Directory containing one '<MODALITY>.npy' per modality.")
@@ -372,10 +399,15 @@ def main():
              "float16": torch.float16}[args.dtype]
 
     npy_paths = _resolve_npy_paths(args)
+    if args.checkpoint is None:
+        args.checkpoint = default_checkpoint(args.task, args.size)
+    if not os.path.exists(args.checkpoint):
+        raise SystemExit(f"Checkpoint not found: {args.checkpoint} (download the released checkpoints "
+                         "into checkpoints/ or pass --checkpoint)")
     common = dict(modalities=args.modalities, sig_len_target=args.sig_len_target,
                   patch_size=args.patch_size, num_experts=args.num_experts,
                   num_experts_per=args.num_experts_per, num_classes=args.num_classes,
-                  use_revin=not args.no_revin)
+                  use_revin=not args.no_revin, size=args.size)
 
     if args.task == "micro":
         model = build_micro_model(**common).to(device=device, dtype=dtype)

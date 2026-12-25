@@ -15,7 +15,7 @@ from models.factory import arch_kwargs, width_scaled_lr, inherit_size_keys
 import random
 import argparse
 from configs.global_cfg import TARGET_RESAMPLE, DATASET_PATH
-from train_utils import get_datasets, get_pretrain_datasets, get_layer_decay_param_groups, WarmupCosineAnnealingLR, load_checkpoint_strict
+from train_utils import get_datasets, get_pretrain_datasets, get_layer_decay_param_groups, WarmupCosineAnnealingLR, load_checkpoint_strict, save_final_checkpoint, checkpoint_exp_name
 
 torch.manual_seed(42)
 torch.cuda.manual_seed(42)
@@ -337,7 +337,7 @@ def main():
     print("Number of train subjects: ", len(splits_set['train']))
 
     if all_configs['pretrain_checkpoint']:
-        pretrain_exp_name = all_configs['pretrain_checkpoint'].split('-')[0]
+        pretrain_exp_name = checkpoint_exp_name(all_configs['pretrain_checkpoint'])
         pretrain_config = get_all_configs_from_yaml(os.path.join("experiments", pretrain_exp_name, "config.yaml"))        
         use_shared = pretrain_config.get('use_shared', all_configs.get('use_shared', True))
         use_moe = pretrain_config.get('use_moe', all_configs.get('use_moe', True))
@@ -415,9 +415,7 @@ def main():
     class SaveLastEpochCheckpoint(Callback):
         def on_train_end(self, trainer, pl_module):
             # 마지막 epoch의 체크포인트 저장
-            final_checkpoint_path = f"{all_configs['ckpt_save_path']}/{all_configs['experiment_name']}-final.ckpt"
-            trainer.save_checkpoint(final_checkpoint_path)
-            print(f"Final checkpoint saved at {final_checkpoint_path}")
+            save_final_checkpoint(trainer, all_configs)  # <final_ckpt_name> or <experiment_name>-final.ckpt
 
     class ReshuffleDatasetCallback(pl.Callback):
         def on_train_epoch_start(self, trainer, pl_module):

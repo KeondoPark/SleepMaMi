@@ -2,7 +2,7 @@
 Short timing pass for the scaling study (DDP on GPUs 0,1). Writes timing configs to configs/scaling_timing/
 (experiments/scaling_timing/) from the runner's configs at 100% data and runs one stage under a time limit:
 
-    WANDB_MODE=offline python scripts/scaling_timing.py --size XS --stage micro --minutes 12
+    WANDB_MODE=offline python scripts/scaling_timing.py --size S --stage micro --minutes 12
 
 Macro timing needs a Micro checkpoint of the same size: a randomly initialised one is written
 (the speed does not depend on the weights). The throughput is read from the Lightning progress bar.

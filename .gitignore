@@ -20,6 +20,8 @@ Notebooks/
 embeddings/
 figures/
 ft_results/
-checkpoints/configs/scaling/
+checkpoints/
+configs/scaling/
 configs/scaling_timing/
 configs/scaling_smoke/
+non_public/

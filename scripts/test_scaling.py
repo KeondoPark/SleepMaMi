@@ -1,7 +1,7 @@
 """
 Tests for the scaling study (run from the repo root, one GPU):
 
-    WANDB_MODE=offline python scripts/test_scaling.py [--sizes XS S B L] [--skip_data]
+    WANDB_MODE=offline python scripts/test_scaling.py [--sizes S B L] [--skip_data]
 
 1. Parameter counts per size (Micro MAE, Macro pretraining model, 30-s probe, full-night probe).
 2. Size 'B' state_dict keys / shapes identical to main's default models (git show main:models/factory.py).
@@ -259,7 +259,7 @@ def test_fractions():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--sizes', nargs='+', default=['XS', 'S', 'B', 'L'])
+    ap.add_argument('--sizes', nargs='+', default=['S', 'B', 'L'])
     ap.add_argument('--skip_data', action='store_true')
     ap.add_argument('--skip_fractions', action='store_true')
     args = ap.parse_args()

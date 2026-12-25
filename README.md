@@ -122,6 +122,46 @@ Notes:
   `load_npy_epoch_inputs` / `load_npy_full_night_inputs` helpers) can be
   imported and called directly from Python.
 
+## Scaling study
+We pretrain SleepMaMi at three model sizes on 1%, 10% and 100% of the pretraining corpus and evaluate
+each model on SHHS1 sleep staging with a linear probe on the frozen Micro- and Macro-Encoders (test macro-F1).
+Size B is the configuration used in the main experiments.
+
+| Size | Micro-Encoder | Macro-Encoder | Total |
+|------|---------------|---------------|-------|
+| S | 17.7M | 0.4M | 18.1M |
+| B | 125.5M | 4.6M | 130.1M |
+| L | 345.8M | 30.2M | 376.0M |
+
+![Scaling](assets/scaling_fnprobe_f1.png)
+
+- B and L improve as the pretraining data grows, with most of the gain from 1% to 10%.
+- The benefit of a larger model grows with the amount of data: B and L are on par with 1% of the data, while L outperforms B with the full corpus (0.769 vs. 0.758).
+- S stays around 0.73 regardless of the data size, suggesting that it is limited by its capacity.
+
+Subsets are sampled at the subject level within each dataset (smaller subsets are contained in larger ones),
+and every setting is trained for the same number of optimization steps as the 100% setting.
+The study is run with `scripts/scaling.py`.
+
+### Scaling checkpoints
+The Micro- and Macro-Encoders pretrained on 100% of the data are released for sizes S and L
+(size B is the main model above: `micro.safetensors` / `macro_micro.safetensors`).
+The Micro-Encoder is frozen during Macro pretraining, so a single file per size contains both encoders
+and serves `--task micro` and `--task macro_micro`. These are pretrained encoders only (no task-specific head).
+
+| Size | Checkpoint |
+|------|------------|
+| S | [sleepmami_S_macro_micro.safetensors](https://huggingface.co/gundo0102/SleepMaMi/resolve/main/checkpoints/sleepmami_S_macro_micro.safetensors) |
+| B |  [macro_micro.safetensors](https://huggingface.co/gundo0102/SleepMaMi/resolve/main/checkpoints/macro_micro.safetensors) (main release) |
+| L | [sleepmami_L_macro_micro.safetensors](https://huggingface.co/gundo0102/SleepMaMi/resolve/main/checkpoints/sleepmami_L_macro_micro.safetensors) |
+
+Download the checkpoints into `checkpoints/` and select the model with `--size` (default `B`); without
+`--checkpoint`, `inference.py` loads `checkpoints/<task>.safetensors` for B and
+`checkpoints/sleepmami_<size>_macro_micro.safetensors` for S / L.
+```bash
+python inference.py --task macro_micro --size L --npy_dir /path/to/night
+```
+
 ## SDB segmentation changes (Updated at Oct-28 2026)
 The ICML paper reported Macro-F1 for SleepMaMi, but F1 of sleep disoredred breathing class for baselines. To make them consistent, we updated the arXiv paper to report F1 of sleep disordered breathing class for all models. The repository is also udpated accordingly.
 

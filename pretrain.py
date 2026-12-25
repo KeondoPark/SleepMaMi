@@ -12,7 +12,7 @@ import yaml
 
 import models
 from models.factory import arch_kwargs, width_scaled_lr
-from train_utils import get_datasets, get_pretrain_datasets, WarmupCosineAnnealingLR
+from train_utils import get_datasets, get_pretrain_datasets, WarmupCosineAnnealingLR, save_final_checkpoint
 
 import random
 import argparse
@@ -311,9 +311,7 @@ def main():
     class SaveLastEpochCheckpoint(Callback):
         def on_train_end(self, trainer, pl_module):
             # 마지막 epoch의 체크포인트 저장
-            final_checkpoint_path = f"{all_configs['ckpt_save_path']}/{all_configs['experiment_name']}-final.ckpt"
-            trainer.save_checkpoint(final_checkpoint_path)
-            print(f"Final checkpoint saved at {final_checkpoint_path}")
+            save_final_checkpoint(trainer, all_configs)  # <final_ckpt_name> or <experiment_name>-final.ckpt
 
     # if previous_run_id is not None, load the best model from the previous run
     previous_run_id = all_configs['previous_run_id']

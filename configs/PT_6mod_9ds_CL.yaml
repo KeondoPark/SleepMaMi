@@ -5,6 +5,7 @@ datasets: ['shhs1'] #['phy-tr','phy-te','shhs1','shhs2','kiss','kvss','mros1','m
 config_save_path: experiments
 results_save_path: experiments
 ckpt_save_path: experiments
+final_ckpt_name: micro.ckpt  # final checkpoint name in ckpt_save_path (default <experiment_name>-final.ckpt); read by PTseq / FT configs
 model_name: convmae1d_multi
 patch_size: 50
 num_classes: 5

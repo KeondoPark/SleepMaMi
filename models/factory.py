@@ -15,14 +15,12 @@ from models.transformer_modules import RMSNorm
 # Each width in embed_dim[2:] must be divisible by num_heads with an even head dim (RoPE).
 # --------------------------------------------------------------------------- #
 MICRO_SIZES = {
-    'XS': dict(embed_dim=[16, 32, 64, 192], specific_depth=[2, 1], depth=[4, 2], num_heads=4, fusion_heads=4, fusion_depth=2),
-    'S': dict(embed_dim=[32, 64, 128, 256], specific_depth=[2, 2], depth=[4, 2], num_heads=8, fusion_heads=8, fusion_depth=2),
+    'S': dict(embed_dim=[16, 32, 64, 192], specific_depth=[2, 1], depth=[4, 2], num_heads=4, fusion_heads=4, fusion_depth=2),
     'B': dict(embed_dim=[32, 64, 128, 384], specific_depth=[2, 2], depth=[4, 4], num_heads=8, fusion_heads=8, fusion_depth=4),
     'L': dict(embed_dim=[32, 64, 192, 576], specific_depth=[2, 3], depth=[4, 6], num_heads=12, fusion_heads=12, fusion_depth=4),
 }
 MACRO_SIZES = {
-    'XS': dict(seq_dim=128, seq_depth=1),
-    'S': dict(seq_dim=256, seq_depth=1),
+    'S': dict(seq_dim=128, seq_depth=1),
     'B': dict(seq_dim=512, seq_depth=1),
     'L': dict(seq_dim=1024, seq_depth=2),
 }

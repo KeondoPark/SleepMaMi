@@ -106,6 +106,32 @@ def get_datasets(datasets, all_configs, data_root, splits=['train']):
 
 
 
+def checkpoint_exp_name(ckpt):
+    """Experiment name of a checkpoint path relative to experiments/ (`<name>-final.ckpt`, `<name>-epoch=..ckpt`,
+    `<name>.ckpt` -> `<name>`); a later stage reads that run's config from experiments/<name>/config.yaml."""
+    return ckpt.split('.')[0].split('-')[0]          # keeps a sub-directory, e.g. 'scaling/sc_B_f100_s0_micro'
+
+
+def save_final_checkpoint(trainer, all_configs):
+    """
+    Save the final checkpoint as ckpt_save_path/<final_ckpt_name> (config key, e.g. 'micro.ckpt'), default
+    <experiment_name>-final.ckpt. With a custom name the run's config is also written to
+    config_save_path/<name>/config.yaml so that later stages find it from the checkpoint name.
+    """
+    import yaml
+    name = all_configs.get('final_ckpt_name') or f"{all_configs['experiment_name']}-final.ckpt"
+    path = os.path.join(all_configs['ckpt_save_path'], name)
+    trainer.save_checkpoint(path)
+    stem = checkpoint_exp_name(name)
+    if stem != all_configs['experiment_name'] and trainer.global_rank == 0:
+        cfg_dir = os.path.join(all_configs['config_save_path'], stem)
+        os.makedirs(cfg_dir, exist_ok=True)
+        with open(os.path.join(cfg_dir, 'config.yaml'), 'w') as f:
+            yaml.dump(all_configs, f)
+    print(f"Final checkpoint saved at {path}")
+    return path
+
+
 # --------------------------------------------------------------------------- #
 # Scaling study: nested per-split data fractions and strict checkpoint loading
 # --------------------------------------------------------------------------- #

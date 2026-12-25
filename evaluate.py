@@ -407,7 +407,8 @@ def main():
     print("Number of test subjects: ", len(splits_set['test']))         
 
     if all_configs['pretrain_checkpoint']:
-        pretrain_exp_name = all_configs['pretrain_checkpoint'].split('-')[0]
+        from train_utils import checkpoint_exp_name
+        pretrain_exp_name = checkpoint_exp_name(all_configs['pretrain_checkpoint'])
         pretrain_config = get_all_configs_from_yaml(os.path.join("experiments", pretrain_exp_name, "config.yaml"))        
         use_shared = pretrain_config.get('use_shared', all_configs.get('use_shared', True))
         use_moe = pretrain_config.get('use_moe', all_configs.get('use_moe', True))
